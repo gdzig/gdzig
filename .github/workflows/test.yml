@@ -263,3 +263,25 @@ jobs:
         if: matrix.target == 'wasm'
         run: zig build -Dtarget=wasm32-emscripten
         working-directory: example
+
+  # The branch rule for master requires this job instead of each test job, because the
+  # test names change with every Zig or Godot version. Jobs on Zig master may fail:
+  # `continue-on-error` reports them as successful here.
+  tests:
+    name: Tests
+    needs: [packages, test-pr, test-minimum, test-minimum-rejection, test-minimum-wasm, test-full]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every main test job to pass
+        env:
+          NEEDS: ${{ toJson(needs) }}
+        run: |
+          jq 'map_values(.result)' <<< "$NEEDS"
+          # A run uses either test-pr or test-full, and skips the other. Nothing else may be skipped.
+          jq -e '
+            map_values(.result)
+            | ([."test-pr", ."test-full"] | sort) == ["skipped", "success"]
+              and (del(."test-pr", ."test-full") | all(. == "success"))
+          ' <<< "$NEEDS"
