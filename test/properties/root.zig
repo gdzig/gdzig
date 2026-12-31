@@ -33,6 +33,10 @@ pub fn register(r: *gdzig.extension.Registry) void {
         class.addProperty("slot_1", .{ .getter = .{ .method = get_slot }, .setter = .{ .method = set_slot }, .index = 1 });
         class.addProperty("slot_2", .{ .getter = .{ .method = get_slot }, .setter = .{ .method = set_slot }, .index = 2 });
     }
+
+    const validated = r.createClass(ValidatedNode, {}, .auto);
+    validated.addProperty("accepted", .auto);
+    validated.addProperty("rejected", .auto);
 }
 
 fn ensureRegistered() void {
@@ -103,6 +107,97 @@ const PropertyNode = struct {
         }
     }
 };
+
+const ValidatedNode = struct {
+    base: *Object,
+
+    accepted: i64 = 1,
+    rejected: i64 = 2,
+
+    /// Godot reads the hint string after the hook returns, so the instance owns it.
+    hint_string: String,
+    /// Records that the hook edited `rejected` before it returned false.
+    rejected_edited: bool = false,
+
+    pub fn create() !*ValidatedNode {
+        const self = try allocator.create(ValidatedNode);
+        self.* = .{
+            .base = Object.init(),
+            .hint_string = .fromLatin1("0,10,1"),
+        };
+        self.base.setInstance(ValidatedNode, self);
+        return self;
+    }
+
+    pub fn destroy(self: *ValidatedNode) void {
+        self.hint_string.deinit();
+        self.base.destroy();
+        allocator.destroy(self);
+    }
+
+    pub fn _validateProperty(self: *ValidatedNode, property: *PropertyInfo) bool {
+        const is_accepted = property.name.eql(.fromComptimeLatin1("accepted"));
+        const is_rejected = property.name.eql(.fromComptimeLatin1("rejected"));
+        if (!is_accepted and !is_rejected) return false;
+
+        property.hint = .property_hint_range;
+        property.hint_string = &self.hint_string;
+        property.usage.property_usage_editor = false;
+
+        if (is_rejected) self.rejected_edited = true;
+        return is_accepted;
+    }
+};
+
+/// Checks the hint, hint string and usage that Godot lists for the property `name`.
+fn expectListedProperty(
+    obj: *Object,
+    comptime name: [:0]const u8,
+    hint: PropertyHint,
+    comptime hint_string: [:0]const u8,
+    usage: PropertyUsageFlags,
+) !void {
+    var list = obj.getPropertyList();
+    defer list.deinit();
+
+    var index: i64 = 0;
+    while (index < list.size()) : (index += 1) {
+        const entry = list.get(index);
+        defer entry.deinit();
+        var property = entry.as(Dictionary).?;
+        defer property.deinit();
+
+        var listed_name = getField(String, &property, "name");
+        defer listed_name.deinit();
+        var expected_name: String = .fromLatin1(name);
+        defer expected_name.deinit();
+        if (!listed_name.eql(expected_name)) continue;
+
+        var listed_hint_string = getField(String, &property, "hint_string");
+        defer listed_hint_string.deinit();
+        var expected_hint_string: String = .fromLatin1(hint_string);
+        defer expected_hint_string.deinit();
+
+        const listed_usage: u32 = @intCast(getField(i64, &property, "usage"));
+        try testing.expectEqual(@as(i64, @backingInt(hint)), getField(i64, &property, "hint"));
+        try testing.expect(listed_hint_string.eql(expected_hint_string));
+        try testing.expectEqual(@as(u32, @bitCast(usage)), listed_usage);
+        return;
+    }
+
+    return error.PropertyNotListed;
+}
+
+fn getField(comptime T: type, property: *const Dictionary, comptime key: [:0]const u8) T {
+    var key_string: String = .fromLatin1(key);
+    defer key_string.deinit();
+    const key_variant: Variant = .init(String, key_string);
+    defer key_variant.deinit();
+
+    const value = property.get(key_variant, .{});
+    defer value.deinit();
+    return value.as(T).?;
+}
 
 test "field-based property" {
     ensureRegistered();
@@ -212,9 +307,35 @@ test "indexed properties" {
     try testing.expectEqual(@as(i64, 300), result.as(i64).?);
 }
 
+test "validate property hook" {
+    ensureRegistered();
+
+    // The validate property hook requires Godot 4.2+
+    if (!gdzig.api_version.gte(.@"4.2")) return error.SkipZigTest;
+
+    const node = try ValidatedNode.create();
+    defer node.destroy();
+
+    const obj = Object.upcast(node);
+
+    // Returning true applies the edits
+    try expectListedProperty(obj, "accepted", .property_hint_range, "0,10,1", .{ .property_usage_editor = false });
+
+    // Returning false drops them
+    node.rejected_edited = false;
+    try expectListedProperty(obj, "rejected", .property_hint_none, "", .property_usage_default);
+    try testing.expect(node.rejected_edited);
+}
+
 const std = @import("std");
 const testing = std.testing;
 
 const gdzig = @import("gdzig");
 const allocator = gdzig.testing.allocator;
 const Object = gdzig.class.Object;
+const PropertyInfo = gdzig.class.ClassDb.PropertyInfo;
+const Dictionary = gdzig.builtin.Dictionary;
+const String = gdzig.builtin.String;
+const Variant = gdzig.builtin.Variant;
+const PropertyHint = gdzig.global.PropertyHint;
+const PropertyUsageFlags = gdzig.global.PropertyUsageFlags;

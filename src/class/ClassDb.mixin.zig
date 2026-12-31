@@ -520,12 +520,19 @@ pub fn ValidateProperty(comptime T: type) type {
 }
 
 // @ref GDExtensionClassValidateProperty
-fn wrapValidateProperty(comptime T: type, comptime callback: ValidateProperty(T)) Child(c.GDExtensionClassValidateProperty) {
+fn wrapValidateProperty(
+    comptime T: type,
+    comptime callback: ValidateProperty(T),
+) Child(c.GDExtensionClassValidateProperty) {
     return struct {
-        fn wrapped(p_instance: c.GDExtensionClassInstancePtr, p_property: *c.GDExtensionPropertyInfo) callconv(.c) c.GDExtensionBool {
-            const inst = @as(*T, @ptrCast(@alignCast(p_instance)));
-            const property = @as(*PropertyInfo, @ptrCast(p_property));
-            return if (callback(inst, property)) 1 else 0;
+        fn wrapped(
+            p_instance: c.GDExtensionClassInstancePtr,
+            p_property: ?*c.GDExtensionPropertyInfo,
+        ) callconv(.c) c.GDExtensionBool {
+            const inst: *T = @ptrCast(@alignCast(p_instance));
+            const property: *PropertyInfo = @ptrCast(p_property orelse return 0);
+
+            return @intFromBool(callback(inst, property));
         }
     }.wrapped;
 }
