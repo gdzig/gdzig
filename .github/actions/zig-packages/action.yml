@@ -28,8 +28,10 @@ runs:
         pinned() { sed -nE "s|.*codeberg\.org/ziglang/$1#([0-9a-f]{40}).*|\1|p"; }
 
         # A throwaway project, because plain `zig fetch <url>` caches archives in a
-        # layout that Zig later rejects.
-        project=$(mktemp -d)
+        # layout that Zig later rejects. It lives inside the repo because mise picks the
+        # Zig version from the parent folders.
+        mkdir -p "$ZIG_GLOBAL_CACHE_DIR"
+        project=$(mktemp -d "$ZIG_GLOBAL_CACHE_DIR/fetch.XXXXXX")
         touch "$project/build.zig"
         from_github() {
           (cd "$project" && zig fetch --save=package --pkg-dir packages "https://github.com/$1/archive/$2.tar.gz")
@@ -44,6 +46,7 @@ runs:
         else
           echo "::warning::Could not download the Codeberg packages from GitHub."
         fi
+        rm -rf "$project"
 
         for wait in 15 30 60 90 120 0; do
           if zig build --fetch=all; then exit 0; fi
