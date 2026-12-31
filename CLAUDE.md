@@ -93,7 +93,6 @@ Extensions define an entry point using `gdzig.entrypoint()` or `gdzig.entrypoint
 - **bbcodez** - BBCode parsing for documentation
 - **temp** - Temporary file utilities
 - **oopz** - OOP abstractions for Zig
-- **godot_cpp** - Optional source for Godot headers
 
 ## Current Status
 

@@ -9,7 +9,6 @@ pub fn build(b: *Build) !void {
     const architecture = b.option([]const u8, "arch", "32") orelse "64";
     const godot_path = b.option([]const u8, "godot-path", "Path to a Godot executable");
     const minimum_text = b.option([]const u8, "godot_compatibility_minimum", "Stable minimum Godot version: major.minor[.patch]; uncached releases download on demand");
-    const regenerate_interface = b.option(bool, "regenerate-interface", "Regenerate the vendored GDExtension interface header (requires Python)") orelse false;
 
     //
     // Steps
@@ -30,28 +29,9 @@ pub fn build(b: *Build) !void {
     // Godot
     //
 
-    const godot_cpp = b.dependency("godot_cpp", .{});
-    const interface_header: Build.LazyPath = if (regenerate_interface) blk: {
-        const python = b.findProgram(.{ .names = &.{ "python3", "python" } }) orelse
-            @panic("Python is required to regenerate gdextension_interface.h");
-        const generate_header = b.addSystemCommand(&.{python});
-        generate_header.addArgs(&.{
-            "-c",
-            \\import importlib.util, sys
-            \\out_path, script_path, source_path = sys.argv[1:4]
-            \\spec = importlib.util.spec_from_file_location("make_interface_header", script_path)
-            \\module = importlib.util.module_from_spec(spec)
-            \\spec.loader.exec_module(module)
-            \\module.generate_gdextension_interface_header(out_path, source_path)
-        });
-        const generated_header = generate_header.addOutputFileArg("gdextension_interface.h");
-        generate_header.addFileArg(godot_cpp.path("make_interface_header.py"));
-        generate_header.addFileArg(godot_cpp.path("gdextension/gdextension_interface.json"));
-        break :blk generated_header;
-    } else b.path("vendor/gdextension_interface.h");
+    const interface_header = b.path("vendor/gdextension_interface.h");
     const extension_api = b.path("vendor/extension_api.json");
 
-    // Metadata setup and attribute registration both consume the resolved header.
     const minimum: ?Version = if (minimum_text) |text|
         Version.parseStrict(text) catch std.debug.panic(
             "invalid stable Godot minimum '{s}': use major.minor[.patch]",
@@ -61,6 +41,7 @@ pub fn build(b: *Build) !void {
         null;
     const selection = compat_metadata.setup(b, @This(), .{
         .minimum = minimum,
+        .snapshot = compat_metadata.snapshotVersion(b),
         .header = interface_header,
     }) orelse return;
 
