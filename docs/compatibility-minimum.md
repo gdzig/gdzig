@@ -132,7 +132,10 @@ duplicated, unsorted, dangling or non-monotonic fails with
 `NonMonotonicInterfaceEvidence`, and an append whose current digest does not match
 the extracted header fails with `InterfaceSnapshotMismatch`.
 
-Use the optional maintenance steps to extract and compare historical APIs:
+To move gdzig to a new Godot release, follow [the update steps](../vendor/README.md).
+
+Use the optional maintenance steps to extract and compare historical APIs. `all`
+means every release in the manifest, plus the vendored release:
 
 ```sh
 zig build compat-metadata -Dold=all

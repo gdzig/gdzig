@@ -1,5 +1,20 @@
 # HEAD
 
+- **Godot 4.8**: Bindings now come from the Godot 4.8 API, with 33 new classes and about 180 new methods on existing classes. Extensions still run on Godot 4.6 and 4.7, where the new classes and methods are not available. Native CI runs the full suite on 4.6.3, 4.7.2 and 4.8. What to change in your code:
+  - `Image.compress` and `Image.compressFromChannels` take `.profile` instead of `.astc_format`. They did not compile before this release. On Godot 4.6 and 4.7, `.compress_profile_max_compression` gives 8x8 blocks and every other profile gives 4x4.
+  - **Breaking**: `DisplayServer.getDisplayCutouts`, `DisplayServer.getDisplaySafeArea`, `Skeleton3d.resetBonePose` and `Skeleton3d.resetBonePoses` have a new optional argument. Add `.{}` to existing calls. Godot 4.6 and 4.7 ignore the new argument.
+  - **Breaking**: `GdScriptTextDocument` loses `codeLens`, `colorPresentation` and `foldingRange`, which Godot removed.
+  - **Breaking**: `ScriptEditor` extends `EditorDock` instead of `PanelContainer`. Do not call `EditorDock` methods on it on Godot 4.6 or 4.7.
+  - **Breaking**: The `orientation` field of `DisplayServer.OrientationChanged` is a `DisplayServer.SensorOrientation` instead of an `i64`.
+  - Godot 4.8 rejects a method, property, signal or constant that has the same name as another member of the class or of a parent class. Rename the member in your extension class.
+  - Godot 4.8 rejects new members on a class once a child class is registered. `Registry` already registers in the right order. If you call `ClassDb` directly, register all members of the parent class first.
+  - If you implement `TextServerExtension`, the `Glyph` struct that Godot reads has a new last field, `int span_index = -1`. Godot 4.6 and 4.7 still use the old struct.
+  - `AudioEffectInstance._process` and `MovieWriter._writeFrame` have more specific pointer types in Godot's API. Existing hooks work without changes.
+
+- **Fixed methods that use an enum with an acronym in its name**: 84 methods did not compile, because their signatures used Godot's spelling of the enum (`Viewport.MSAA`) instead of the declared name (`Viewport.Msaa`). Examples are `Viewport.setMsaa2d`, `Environment.setBackground` and `Image.compress`.
+
+- **Breaking: one source for the vendored Godot files**: Godot now exports both the API and `gdextension_interface.h`, so the `godot_cpp` dependency and the `-Dregenerate-interface` build option are gone. Six function types in `gdzig.c` change to Godot's own spelling, such as `GDExtensionInterfacePlaceHolderScriptInstanceCreate`. See `vendor/README.md` for the update steps.
+
 - **Fixed `Callable.bind` and `gdzig.general.str` crashes**: Both now read the native value Godot returns. Before, every call panicked with `attempt to use null value`.
 - **Builtin vararg methods accept `Variant` arguments**: `Callable.bind`, `call`, `callDeferred`, `rpc`, `rpcId` and `Signal.emit` take a `Variant` as is. The caller still owns it.
 - **Fixed crashes after an extension reload**: The entry point now creates a new registry on every load, so the editor can unload and load a `reloadable` extension again. Instance bindings no longer live in global memory pools that were freed on exit. On Godot 4.6 and later, an object that survives a reload also drops its old destroy binding, so `destroy()` works on it afterwards. `PropertyListInstanceBinding.cleanup()` and `DestroyInstanceBinding.cleanup()` are gone. A custom entry point must drop those calls and create its registry inside the entry point, before it registers classes.
