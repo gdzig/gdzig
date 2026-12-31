@@ -9,7 +9,9 @@ pub const os = if (builtin.target.cpu.arch.isWasm() and !builtin.single_threaded
     };
 } else struct {};
 
-var registry: gdzig.extension.Registry = .init(gdzig.engine_allocator);
+// SAFETY: Every load creates the registry before it registers classes. A reload
+// can reuse this library image, so an initializer here would run only once.
+var registry: gdzig.extension.Registry = undefined;
 
 comptime {
     @export(&entrypoint, .{
@@ -27,6 +29,7 @@ fn entrypoint(
         .get_proc_address = get_proc_address.?,
         .library = library.?,
     }) catch return 0;
+    registry = .init(gdzig.engine_allocator);
     extension.register(&registry);
 
     r_initialization.* = .{
@@ -48,24 +51,64 @@ fn exit(_: ?*anyopaque, level: gdzig.c.GDExtensionInitializationLevel) callconv(
     registry.exit(@fromBackingInt(@intCast(level)));
     if (level == @backingInt(options.minimum_initialization_level)) {
         if (@hasDecl(extension, "unregister")) extension.unregister(&registry);
-        gdzig.extension.PropertyListInstanceBinding.cleanup();
-        gdzig.extension.DestroyInstanceBinding.cleanup();
         registry.deinit();
     }
 }
 
-test "extension entrypoint consumes the version read during dispatch initialization" {
+const testing = struct {
+    fn load() !gdzig.c.GDExtensionInitialization {
+        // SAFETY: The entrypoint writes this storage before it returns success.
+        var initialization: gdzig.c.GDExtensionInitialization = undefined;
+        try std.testing.expectEqual(
+            @as(gdzig.c.GDExtensionBool, 1),
+            entrypoint(&FakeEngine.getProcAddress, @ptrFromInt(1), &initialization),
+        );
+        return initialization;
+    }
+
+    fn unload(initialization: gdzig.c.GDExtensionInitialization) void {
+        initialization.deinitialize.?(null, initialization.minimum_initialization_level);
+    }
+
     const FakeEngine = @import("fake_engine");
-    FakeEngine.reset();
+};
 
-    var initialization: gdzig.c.GDExtensionInitialization = undefined;
-    try std.testing.expectEqual(
-        @as(gdzig.c.GDExtensionBool, 1),
-        entrypoint(&FakeEngine.getProcAddress, @ptrFromInt(1), &initialization),
-    );
+test "extension entrypoint consumes the version read during dispatch initialization" {
+    testing.FakeEngine.reset();
 
-    try FakeEngine.expectVersion(gdzig.engine_version);
-    try std.testing.expectEqual(@as(usize, 1), FakeEngine.get_godot_version_calls);
+    const initialization = try testing.load();
+    defer testing.unload(initialization);
+
+    try testing.FakeEngine.expectVersion(gdzig.engine_version);
+    try std.testing.expectEqual(@as(usize, 1), testing.FakeEngine.get_godot_version_calls);
+}
+
+// Some platforms keep the library mapped across a reload, so its globals keep
+// whatever the previous exit left in them.
+test "extension entrypoint registers classes again after exit" {
+    testing.unload(try testing.load());
+    testing.unload(try testing.load());
+}
+
+test "instance bindings outlive a reload" {
+    inline for (.{
+        gdzig.extension.DestroyInstanceBinding,
+        gdzig.extension.PropertyListInstanceBinding,
+    }) |Binding| {
+        const create = Binding.callbacks.create_callback.?;
+        const free = Binding.callbacks.free_callback.?;
+
+        const first = try testing.load();
+        const retained = create(null, null).?;
+        testing.unload(first);
+
+        const second = try testing.load();
+        defer testing.unload(second);
+        const fresh = create(null, null).?;
+        try std.testing.expect(retained != fresh);
+        free(null, null, retained);
+        free(null, null, fresh);
+    }
 }
 
 const std = @import("std");

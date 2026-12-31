@@ -124,14 +124,10 @@ pub fn ClassUserdataOf(comptime T: type) type {
 }
 
 /// This instance binding is only used in Godot 4.1 through 4.3; versions 4.4+
-/// properly store and pass around the list lengths. Allocations are backed by a
-/// memory pool and cleaned up at extension deinitialization.
+/// properly store and pass around the list lengths. Godot owns each binding and
+/// releases it through `free_callback`, which can happen after a reload.
 pub const PropertyListInstanceBinding = struct {
     len: usize = 0,
-
-    var gpa: GeneralPurposeAllocator = .init;
-    const allocator = gpa.allocator();
-    var pool: MemoryPool(PropertyListInstanceBinding) = .empty;
 
     pub const callbacks: c.GDExtensionInstanceBindingCallbacks = .{
         .create_callback = &create,
@@ -139,29 +135,24 @@ pub const PropertyListInstanceBinding = struct {
     };
 
     fn create(_: ?*anyopaque, _: ?*anyopaque) callconv(.c) ?*anyopaque {
-        const binding = pool.create(allocator) catch return null;
+        const binding = engine_allocator.create(PropertyListInstanceBinding) catch return null;
         binding.* = .{};
         return @ptrCast(binding);
     }
 
     fn free(_: ?*anyopaque, _: ?*anyopaque, binding: ?*anyopaque) callconv(.c) void {
-        if (binding) |self| pool.destroy(@ptrCast(@alignCast(self)));
-    }
-
-    pub fn cleanup() void {
-        pool.deinit(allocator);
-        assert(gpa.deinit() == .ok);
+        const self: *PropertyListInstanceBinding = @ptrCast(@alignCast(binding orelse return));
+        engine_allocator.destroy(self);
     }
 };
 
 /// Tracks destruction state to prevent double-free.
+///
+/// Godot owns each binding and releases it through `free_callback`, which can
+/// happen after a reload.
 pub const DestroyInstanceBinding = struct {
     user_destroying: bool = false,
     engine_destroying: bool = false,
-
-    var gpa: GeneralPurposeAllocator = .init;
-    const allocator = gpa.allocator();
-    var pool: MemoryPool(DestroyInstanceBinding) = .empty;
 
     pub const callbacks: c.GDExtensionInstanceBindingCallbacks = .{
         .create_callback = &create,
@@ -169,13 +160,14 @@ pub const DestroyInstanceBinding = struct {
     };
 
     fn create(_: ?*anyopaque, _: ?*anyopaque) callconv(.c) ?*anyopaque {
-        const binding = pool.create(allocator) catch return null;
+        const binding = engine_allocator.create(DestroyInstanceBinding) catch return null;
         binding.* = .{};
         return @ptrCast(binding);
     }
 
     fn free(_: ?*anyopaque, _: ?*anyopaque, binding: ?*anyopaque) callconv(.c) void {
-        if (binding) |self| pool.destroy(@ptrCast(@alignCast(self)));
+        const self: *DestroyInstanceBinding = @ptrCast(@alignCast(binding orelse return));
+        engine_allocator.destroy(self);
     }
 
     pub fn get(obj: *Object) ?*DestroyInstanceBinding {
@@ -183,9 +175,10 @@ pub const DestroyInstanceBinding = struct {
         return @ptrCast(@alignCast(raw_ptr));
     }
 
-    pub fn cleanup() void {
-        pool.deinit(allocator);
-        assert(gpa.deinit() == .ok);
+    /// Frees the binding of `obj` now. Before Godot 4.6 it stays until `obj` is freed.
+    fn release(obj: *Object) void {
+        const free_binding = gdzig.raw.objectFreeInstanceBinding orelse return;
+        free_binding(obj, @ptrCast(@constCast(&callbacks)));
     }
 };
 
@@ -281,6 +274,11 @@ fn makeClassCallbacks(comptime T: type) struct {
                 if (destroy_meta.user_destroying) return;
                 destroy_meta.engine_destroying = true;
             }
+
+            // A reload destroys the instance but keeps the Godot object. Its binding
+            // must not carry the flag or the callback into the next load.
+            defer DestroyInstanceBinding.release(obj);
+
             if (Userdata == void) {
                 T.destroy(self);
             } else {
@@ -555,8 +553,6 @@ fn UserClassVTable(comptime T: type) type {
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const MemoryPool = std.heap.MemoryPool;
-const assert = std.debug.assert;
 
 const common = @import("common");
 
@@ -569,4 +565,4 @@ const ClassInfo4 = gdzig.class.ClassDb.ClassInfo4;
 const String = gdzig.builtin.String;
 const StringName = gdzig.builtin.StringName;
 const Object = gdzig.class.Object;
-const GeneralPurposeAllocator = gdzig.heap.GeneralPurposeAllocator;
+const engine_allocator = gdzig.engine_allocator;

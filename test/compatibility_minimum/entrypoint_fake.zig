@@ -69,12 +69,6 @@ pub const extension = struct {
             editor,
         };
     };
-    pub const PropertyListInstanceBinding = Cleanup;
-    pub const DestroyInstanceBinding = Cleanup;
-    const Cleanup = struct {
-        /// No instance bindings exist in this fixture.
-        pub fn cleanup() void {}
-    };
 };
 
 const std = @import("std");
