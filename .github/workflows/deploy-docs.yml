@@ -28,6 +28,9 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Zig packages
+        uses: ./.github/actions/zig-packages
+
       - name: Build documentation
         run: zig build --release=fast
 
