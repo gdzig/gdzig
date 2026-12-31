@@ -1,0 +1,61 @@
+name: Zig packages
+description: >-
+  Restore gdzig's Zig dependencies from one shared cache, so jobs only contact
+  the dependency hosts after a version changes. Run it after installing Zig.
+
+runs:
+  using: composite
+  steps:
+    # setup-zig already sets this folder. Other installers do not.
+    - name: Set the Zig cache folder
+      shell: bash
+      run: echo "ZIG_GLOBAL_CACHE_DIR=$GITHUB_WORKSPACE/.zig-cache" >> "$GITHUB_ENV"
+
+    - name: Restore packages
+      id: cache
+      uses: actions/cache/restore@v6
+      with:
+        path: .zig-cache/p
+        key: zig-packages-${{ hashFiles('build.zig.zon', 'example/build.zig.zon') }}
+
+    - name: Download packages
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        # Codeberg often drops connections. GitHub serves the same commits, so try it
+        # first. Zig checks every package against its pinned hash, whatever the source.
+        # If GitHub fails, the loop below still downloads from Codeberg.
+        pinned() { sed -nE "s|.*codeberg\.org/ziglang/$1#([0-9a-f]{40}).*|\1|p"; }
+
+        # A throwaway project, because plain `zig fetch <url>` caches archives in a
+        # layout that Zig later rejects.
+        project=$(mktemp -d)
+        touch "$project/build.zig"
+        from_github() {
+          (cd "$project" && zig fetch --save=package --pkg-dir packages "https://github.com/$1/archive/$2.tar.gz")
+        }
+
+        # arocc first: translate-c depends on it, and Zig would look for it on Codeberg.
+        translate_c=$(pinned translate-c < build.zig.zon)
+        manifest=https://raw.githubusercontent.com/ziglang/translate-c/$translate_c/build.zig.zon
+        if arocc=$(curl -fsSL "$manifest" | pinned arocc) &&
+          from_github Vexu/arocc "$arocc" && from_github ziglang/translate-c "$translate_c"; then
+          echo "Downloaded the Codeberg packages from GitHub."
+        else
+          echo "::warning::Could not download the Codeberg packages from GitHub."
+        fi
+
+        for wait in 15 30 60 90 120 0; do
+          if zig build --fetch=all; then exit 0; fi
+          echo "::warning::Could not download the Zig packages. Waiting $wait seconds."
+          sleep "$wait"
+        done
+        exit 1
+
+    # Only reached when every package is present, so a partial set is never shared.
+    - name: Save packages
+      if: steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: .zig-cache/p
+        key: ${{ steps.cache.outputs.cache-primary-key }}
