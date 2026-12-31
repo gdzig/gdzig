@@ -165,6 +165,19 @@ test "integer math helpers return the selected width" {
     try testing.expectEqual(@as(i32, 1), floored_i32);
 }
 
+test "vararg utility function returns a native String" {
+    var int: i64 = 7;
+    var boolean = true;
+    std.mem.doNotOptimizeAway(&int);
+    std.mem.doNotOptimizeAway(&boolean);
+
+    var joined = gdzig.general.str(.init(i64, 42), .{ int, boolean });
+    defer joined.deinit();
+
+    var buf: [16]u8 = undefined;
+    try testing.expectEqualStrings("427true", joined.toUtf8Buf(&buf));
+}
+
 const std = @import("std");
 const testing = std.testing;
 

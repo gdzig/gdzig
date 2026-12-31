@@ -88,10 +88,84 @@ test "signal connect and emit" {
     try testing.expectEqual(@as(i64, 42), receiver.value);
 }
 
+test "bindv passes the bound value" {
+    ensureRegistered();
+
+    const receiver = try SignalReceiver.create();
+    defer receiver.destroy();
+
+    var callable: Callable = .fromClosure(receiver, &SignalReceiver.onSignal);
+    defer callable.deinit();
+
+    var arguments: Array = .init();
+    defer arguments.deinit();
+    arguments.append(.init(i64, 42));
+
+    var bound = callable.bindv(arguments);
+    defer bound.deinit();
+    _ = bound.call(.{});
+
+    try testing.expectEqual(@as(i64, 42), receiver.value);
+}
+
+test "bind passes the bound value" {
+    ensureRegistered();
+
+    const receiver = try SignalReceiver.create();
+    defer receiver.destroy();
+
+    var callable: Callable = .fromClosure(receiver, &SignalReceiver.onSignal);
+    defer callable.deinit();
+
+    for (0..1000) |i| {
+        const id: i64 = @intCast(i);
+        var bound = callable.bind(.{id});
+        defer bound.deinit();
+        _ = bound.call(.{});
+
+        try testing.expectEqual(id, receiver.value);
+    }
+    try testing.expectEqual(@as(i64, 1000), receiver.count);
+}
+
+test "bind accepts a Variant without taking ownership" {
+    ensureRegistered();
+
+    const receiver = try SignalReceiver.create();
+    defer receiver.destroy();
+
+    var callable: Callable = .fromClosure(receiver, &SignalReceiver.onSignal);
+    defer callable.deinit();
+
+    {
+        var bound = callable.bind(.{Variant.init(i64, 42)});
+        defer bound.deinit();
+        _ = bound.call(.{});
+        try testing.expectEqual(@as(i64, 42), receiver.value);
+    }
+
+    const resource = Resource.init();
+    defer if (resource.unreference()) resource.destroy();
+
+    const argument: Variant = .init(*Resource, resource);
+    defer argument.deinit();
+    try testing.expectEqual(@as(i32, 2), resource.getReferenceCount());
+
+    {
+        var bound = callable.bind(.{argument});
+        defer bound.deinit();
+        try testing.expectEqual(@as(i32, 3), resource.getReferenceCount());
+    }
+    try testing.expectEqual(@as(i32, 2), resource.getReferenceCount());
+}
+
 const std = @import("std");
 const testing = std.testing;
 
 const gdzig = @import("gdzig");
 const allocator = gdzig.testing.allocator;
+const Array = gdzig.builtin.Array;
 const Callable = gdzig.builtin.Callable;
 const Object = gdzig.class.Object;
+const Resource = gdzig.class.Resource;
+const Variant = gdzig.builtin.Variant;
