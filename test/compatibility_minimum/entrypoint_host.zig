@@ -21,6 +21,13 @@ const minimum: ?gdzig.Version = if (std.mem.eql(u8, fixture_options.compatibilit
 else
     gdzig.Version.parseStrict(fixture_options.compatibility_minimum) catch unreachable;
 
+/// The release that the bindings are generated from.
+const snapshot: gdzig.Version = .{
+    .major = fixture_options.snapshot_version[0],
+    .minor = fixture_options.snapshot_version[1],
+    .patch = fixture_options.snapshot_version[2],
+};
+
 // Expected rejection logs are part of this fixture's assertions, not runner errors.
 pub const std_options: std.Options = .{ .logFn = observeLog };
 var rejection_logs: usize = 0;
@@ -73,7 +80,7 @@ fn expectVersion(actual: gdzig.Version) !void {
 test "real normal entrypoint queries once and rejects before registration" {
     const cases = [_]gdzig.Version{
         minimum orelse .@"4.6",
-        .{ .major = 4, .minor = 7, .patch = 2 },
+        snapshot,
         .{ .major = 4, .minor = 5, .patch = 0 },
     };
     for (cases) |actual| {
@@ -100,7 +107,7 @@ test "real IPC entrypoint queries once and rejects before startup" {
     try std.testing.expect(std.c.getenv("GDZIG_TEST_MODE") == null);
     const cases = [_]gdzig.Version{
         minimum orelse .@"4.6",
-        .{ .major = 4, .minor = 7, .patch = 2 },
+        snapshot,
         .{ .major = 4, .minor = 5, .patch = 0 },
     };
     for (cases) |actual| {

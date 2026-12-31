@@ -39,9 +39,10 @@ pub fn build(b: *Build) !void {
         )
     else
         null;
+    const snapshot = compat_metadata.snapshotVersion(b);
     const selection = compat_metadata.setup(b, @This(), .{
         .minimum = minimum,
-        .snapshot = compat_metadata.snapshotVersion(b),
+        .snapshot = snapshot,
         .header = interface_header,
     }) orelse return;
 
@@ -186,12 +187,14 @@ pub fn build(b: *Build) !void {
         b.step("test-gdzig", "Run gdzig module unit tests").dependOn(&tests_gdzig_run.?.step);
         b.step("test-common", "Run common module unit tests").dependOn(&tests_common_run.?.step);
 
-        compatibility_minimum_tests.add(b, gdzig_mod, target, optimize, godot_exe, minimum_text);
+        compatibility_minimum_tests.add(b, gdzig_mod, target, optimize, godot_exe, minimum_text, snapshot);
 
         const entrypoint_options = b.addOptions();
         entrypoint_options.addOption([]const u8, "entry_symbol", "gdextension_entry");
         entrypoint_options.addOption(api.InitializationLevel, "minimum_initialization_level", .scene);
         entrypoint_options.addOption(api.TestStartup, "startup", .initialization);
+        entrypoint_options.addOption([3]u32, "snapshot_version", .{ snapshot.major, snapshot.minor, snapshot.patch });
+        const entrypoint_options_mod = entrypoint_options.createModule();
 
         const entrypoint_extension = b.createModule(.{
             .root_source_file = b.path("test/entrypoint_extension.zig"),
@@ -203,7 +206,10 @@ pub fn build(b: *Build) !void {
             .root_source_file = b.path("src/testing/fake_engine.zig"),
             .target = target,
             .optimize = optimize,
-            .imports = &.{.{ .name = "gdzig", .module = gdzig_mod }},
+            .imports = &.{
+                .{ .name = "gdzig", .module = gdzig_mod },
+                .{ .name = "options", .module = entrypoint_options_mod },
+            },
         });
         const tests_extension_entrypoint = b.addTest(.{
             .root_module = b.createModule(.{
@@ -213,7 +219,7 @@ pub fn build(b: *Build) !void {
                 .imports = &.{
                     .{ .name = "gdzig", .module = gdzig_mod },
                     .{ .name = "extension", .module = entrypoint_extension },
-                    .{ .name = "options", .module = entrypoint_options.createModule() },
+                    .{ .name = "options", .module = entrypoint_options_mod },
                     .{ .name = "fake_engine", .module = fake_engine },
                 },
             }),
@@ -225,7 +231,7 @@ pub fn build(b: *Build) !void {
                 .optimize = optimize,
                 .imports = &.{
                     .{ .name = "gdzig", .module = gdzig_mod },
-                    .{ .name = "options", .module = entrypoint_options.createModule() },
+                    .{ .name = "options", .module = entrypoint_options_mod },
                 },
             }),
         });

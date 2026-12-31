@@ -15,20 +15,18 @@ pub fn getProcAddress(name_ptr: [*c]const u8) callconv(.c) c.GDExtensionInterfac
     return @ptrCast(&stub);
 }
 
-/// Assert that the published numeric version matches the fake engine's 4.7.2 identity.
+/// Assert that the published numeric version matches the fake engine's version.
 pub fn expectVersion(version: gdzig.Version) !void {
-    try std.testing.expectEqual(@as(u32, 4), version.major);
-    try std.testing.expectEqual(@as(u32, 7), version.minor);
-    try std.testing.expectEqual(@as(u32, 2), version.patch);
+    try std.testing.expectEqual(options.snapshot_version, .{ version.major, version.minor, version.patch });
 }
 
 fn getGodotVersion(version: *c.GDExtensionGodotVersion) callconv(.c) void {
     get_godot_version_calls += 1;
     version.* = .{
-        .major = 4,
-        .minor = 7,
-        .patch = 2,
-        .string = "4.7.2-test",
+        .major = options.snapshot_version[0],
+        .minor = options.snapshot_version[1],
+        .patch = options.snapshot_version[2],
+        .string = "test",
     };
 }
 
@@ -66,3 +64,5 @@ const allocator = std.testing.allocator;
 
 const gdzig = @import("gdzig");
 const c = gdzig.c;
+
+const options = @import("options");

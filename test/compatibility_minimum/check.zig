@@ -28,7 +28,8 @@ fn parseEngineVersion(text: []const u8) !Version {
     return .{
         .major = try std.fmt.parseInt(u32, components.next() orelse return error.InvalidEngineVersion, 10),
         .minor = try std.fmt.parseInt(u32, components.next() orelse return error.InvalidEngineVersion, 10),
-        .patch = try std.fmt.parseInt(u32, components.next() orelse return error.InvalidEngineVersion, 10),
+        // Godot leaves out a zero patch, so the next component is the release status.
+        .patch = std.fmt.parseInt(u32, components.next() orelse return error.InvalidEngineVersion, 10) catch 0,
     };
 }
 
@@ -231,6 +232,8 @@ test "typed checker arguments reject duplicate timeout and unread tokens" {
 test "engine identity includes numeric version before release suffix" {
     const actual = try parseEngineVersion("4.7.2.stable.official.hash\n");
     try std.testing.expectEqual(@as(u32, 2), actual.patch);
+    const unpatched = try parseEngineVersion("4.8.stable.official.hash\n");
+    try std.testing.expect(unpatched.eql(.@"4.8"));
     try std.testing.expectError(error.InvalidCharacter, parseEngineVersion("bad.version"));
 }
 

@@ -212,21 +212,22 @@ test "every measured target resolves exactly without inferring support from tabl
 }
 
 test "minimum snapshot rejects changed header family and raw checksum" {
+    const current: Version = try .parseStrict(manifest.current.version);
     var header: GodotApi.Header = .{
-        .version_major = 4,
-        .version_minor = 7,
-        .version_patch = 2,
+        .version_major = current.major,
+        .version_minor = current.minor,
+        .version_patch = current.patch,
         .version_status = "stable",
         .version_build = "official",
-        .version_full_name = "Godot Engine v4.7.2.stable.official",
+        .version_full_name = "fixture",
     };
     try validateSnapshot(manifest, header, manifest.current.sha256);
-    header.version_minor = 8;
+    header.version_minor = current.minor + 1;
     try std.testing.expectError(
         error.StaleCompatibilitySnapshot,
         validateSnapshot(manifest, header, manifest.current.sha256),
     );
-    header.version_minor = 7;
+    header.version_minor = current.minor;
     try std.testing.expectError(error.StaleCompatibilitySnapshot, validateSnapshot(manifest, header, "changed"));
 }
 
