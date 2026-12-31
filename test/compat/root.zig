@@ -141,10 +141,69 @@ test "OptimizedTranslation generate preserves messages and initializes legacy re
     try testing.expect(result.eql(destination));
 }
 
+test "Image compression maps profiles to the ASTC formats each runtime supports" {
+    // Godot 4.8 added 6x6 blocks and picks a block size from the image by default.
+    const modern = gdzig.api_version.gte(.@"4.8");
+    const cases = [_]struct {
+        profile: Image.CompressProfile,
+        compressed: Image.Format,
+        from_channels: Image.Format,
+    }{
+        .{
+            .profile = .compress_profile_automatic,
+            .compressed = if (modern) .format_astc_8x8 else .format_astc_4x4,
+            .from_channels = .format_astc_4x4,
+        },
+        .{
+            .profile = .compress_profile_max_quality,
+            .compressed = .format_astc_4x4,
+            .from_channels = .format_astc_4x4,
+        },
+        .{
+            .profile = .compress_profile_compressed,
+            .compressed = if (modern) .format_astc_6x6 else .format_astc_4x4,
+            .from_channels = if (modern) .format_astc_6x6 else .format_astc_4x4,
+        },
+        .{
+            .profile = .compress_profile_max_compression,
+            .compressed = .format_astc_8x8,
+            .from_channels = .format_astc_8x8,
+        },
+    };
+    for (cases) |case| {
+        const image = Image.create(48, 48, false, .format_l8) orelse return error.ImageCreationFailed;
+        defer if (image.unreference()) gdzig.class.Object.upcast(image).destroy();
+        try testing.expectEqual(.ok, image.compress(.compress_astc, .{ .profile = case.profile }));
+        try testing.expectEqual(case.compressed, image.getFormat());
+
+        const from_channels = Image.create(48, 48, false, .format_l8) orelse return error.ImageCreationFailed;
+        defer if (from_channels.unreference()) gdzig.class.Object.upcast(from_channels).destroy();
+        try testing.expectEqual(.ok, from_channels.compressFromChannels(
+            .compress_astc,
+            .used_channels_rgba,
+            .{ .profile = case.profile },
+        ));
+        try testing.expectEqual(case.from_channels, from_channels.getFormat());
+    }
+}
+
+test "Image compression passes the mode and source on both runtimes" {
+    const image = Image.create(48, 48, false, .format_rgb8) orelse return error.ImageCreationFailed;
+    defer if (image.unreference()) gdzig.class.Object.upcast(image).destroy();
+    try testing.expectEqual(.ok, image.compress(.compress_s3tc, .{ .source = .compress_source_normal }));
+    try testing.expectEqual(.format_rgtc_rg, image.getFormat());
+
+    const from_channels = Image.create(48, 48, false, .format_rgb8) orelse return error.ImageCreationFailed;
+    defer if (from_channels.unreference()) gdzig.class.Object.upcast(from_channels).destroy();
+    try testing.expectEqual(.ok, from_channels.compressFromChannels(.compress_s3tc, .used_channels_r, .{}));
+    try testing.expectEqual(.format_rgtc_r, from_channels.getFormat());
+}
+
 const std = @import("std");
 const testing = std.testing;
 
 const gdzig = @import("gdzig");
+const Image = gdzig.class.Image;
 const StringName = gdzig.builtin.StringName;
 const Variant = gdzig.builtin.Variant;
 const RichTextLabel = gdzig.class.RichTextLabel;
