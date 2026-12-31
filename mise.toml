@@ -1,13 +1,17 @@
 [tools]
-godot = "4.7.2-stable"
 pre-commit = "latest"
 usage = "latest"
 zig = "0.17.1"
 zls = "0.17.0"
 "github:gdzig/gdzig-zlint" = "0.6.1"
 
-[tool_alias]
-godot = "asdf:https://github.com/mkungla/asdf-godot"
+[tools."github:godotengine/godot"]
+version = "4.8-stable"
+
+# The Linux executable is named after its version and architecture.
+[tools."github:godotengine/godot".platforms]
+linux-arm64 = { rename_exe = "godot" }
+linux-x64 = { rename_exe = "godot" }
 
 [tasks.lint]
 description = "Run gdzig-zlint with the repository rules"

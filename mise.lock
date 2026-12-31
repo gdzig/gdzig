@@ -34,9 +34,50 @@ checksum = "sha256:0bb149d34b0f719541ed4ce196770d1933306b22c281203e72261cbbd533a
 url = "https://github.com/gdzig/gdzig-zlint/releases/download/v0.6.1/gdzig-zlint-macos-x86_64"
 url_api = "https://api.github.com/repos/gdzig/gdzig-zlint/releases/assets/674649156"
 
-[[tools.godot]]
-version = "4.7.2-stable"
-backend = "asdf:https://github.com/mkungla/asdf-godot"
+[[tools."github:godotengine/godot"]]
+version = "4.8-stable"
+backend = "github:godotengine/godot"
+
+[tools."github:godotengine/godot"."platforms.linux-arm64"]
+checksum = "sha256:0d9b5588338eec74d190e0b48f2c5667a67dbfc6571be2ef1372a1363fdda8eb"
+checksum_source = "mise-versions"
+url = "https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_linux.arm64.zip"
+url_api = "https://api.github.com/repos/godotengine/godot/releases/assets/861923305"
+
+[tools."github:godotengine/godot"."platforms.linux-arm64-musl"]
+checksum = "sha256:0d9b5588338eec74d190e0b48f2c5667a67dbfc6571be2ef1372a1363fdda8eb"
+checksum_source = "mise-versions"
+url = "https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_linux.arm64.zip"
+url_api = "https://api.github.com/repos/godotengine/godot/releases/assets/861923305"
+
+[tools."github:godotengine/godot"."platforms.linux-x64"]
+checksum = "sha256:df6cc1aa1dab73ae61bfe9607a4cbcd8e9d8312f1c2792bc7234c2c3bb3b8893"
+checksum_source = "mise-versions"
+url = "https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_linux.x86_64.zip"
+url_api = "https://api.github.com/repos/godotengine/godot/releases/assets/861925171"
+
+[tools."github:godotengine/godot"."platforms.linux-x64-musl"]
+checksum = "sha256:df6cc1aa1dab73ae61bfe9607a4cbcd8e9d8312f1c2792bc7234c2c3bb3b8893"
+checksum_source = "mise-versions"
+url = "https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_linux.x86_64.zip"
+url_api = "https://api.github.com/repos/godotengine/godot/releases/assets/861925171"
+
+[tools."github:godotengine/godot"."platforms.macos-arm64"]
+checksum = "sha256:dfeed8673bc0795672fd895cec7ec0b0a7fe11185b1bff75cfe9883af6f1868a"
+url = "https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_macos.arm64.zip"
+url_api = "https://api.github.com/repos/godotengine/godot/releases/assets/861925209"
+
+[tools."github:godotengine/godot"."platforms.macos-x64"]
+checksum = "sha256:257f25b6b488a922db01ada7bb417284d77b8655cde27bb7f52a2835db39fdde"
+checksum_source = "mise-versions"
+url = "https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_macos.x86_64.zip"
+url_api = "https://api.github.com/repos/godotengine/godot/releases/assets/861925682"
+
+[tools."github:godotengine/godot"."platforms.windows-x64"]
+checksum = "sha256:ee28bd0a147e7d05aa3c85353b584f157856daf0f5053f7814fa6aa333b4b9cc"
+checksum_source = "mise-versions"
+url = "https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_win32.exe.zip"
+url_api = "https://api.github.com/repos/godotengine/godot/releases/assets/861927279"
 
 [[tools.pre-commit]]
 version = "4.5.1"
