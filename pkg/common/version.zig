@@ -12,6 +12,7 @@ pub const Version = extern struct {
     pub const @"4.5" = parse("4.5");
     pub const @"4.6" = parse("4.6");
     pub const @"4.7" = parse("4.7");
+    pub const @"4.8" = parse("4.8");
 
     var current: Version = undefined;
 

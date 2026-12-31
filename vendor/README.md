@@ -1,35 +1,65 @@
 # Vendored Godot API inputs
 
-The default build uses two checked-in files from the Godot 4.7.2 toolchain:
+The default build uses two checked-in files. Godot exports both of them:
 
-- `gdextension_interface.h` is generated from the `godot_cpp` dependency in
-  `build.zig.zon`.
-- `extension_api.json` is exported by Godot with API documentation.
+- `extension_api.json` is the extension API, with documentation.
+- `gdextension_interface.h` is the GDExtension interface header.
 
-These files keep normal builds independent of local Python and Godot versions.
-Update them only when the corresponding pinned dependency or Godot version changes.
+These files keep normal builds independent of the local Godot version. Do not edit
+them by hand. Export both from the same Godot release, so that they always match.
 
-## GDExtension interface header
+## Update to a new Godot release
 
-Regenerate the header with Python:
+1. Change the Godot version in `mise.toml`, then install it:
 
-```sh
-mise exec -- zig build -Dregenerate-interface -Dgodot-path="$(mise which godot)"
-cp zig-out/vendor/gdextension_interface.h vendor/gdextension_interface.h
-```
+   ```sh
+   mise install
+   mise lock
+   ```
 
-## Documented extension API
+2. Export the API and the header:
 
-Confirm that `mise.toml` pins the intended Godot version. Export into a temporary
-location, inspect the JSON header, and then replace the vendored file:
+   ```sh
+   (cd vendor && mise exec -- godot --headless --dump-extension-api-with-docs --dump-gdextension-interface)
+   ```
 
-```sh
-tmp_dir="$(mktemp -d)"
-(
-  cd "$tmp_dir"
-  mise exec -- godot --headless --dump-extension-api-with-docs
-)
-cp "$tmp_dir/extension_api.json" vendor/extension_api.json
-```
+3. Regenerate the compatibility metadata. `all` means every release already in the
+   metadata, plus the release you exported:
 
-Run `zig build test` before committing either file.
+   ```sh
+   mise exec -- zig build update-compat-metadata -Dold=all
+   ```
+
+   This step downloads the older releases. If it cannot find one, update the
+   `godot_versions` package, then run the step again:
+
+   ```sh
+   mise exec -- zig fetch --save=godot_versions git+https://github.com/gdzig/godot-versions.git
+   ```
+
+4. List the methods that need an adapter for older releases:
+
+   ```sh
+   mise exec -- zig build compat-metadata -Dold=all
+   jq -r '.comparison.overrides[] | select(.layout == "incompatible" or .layout == "return_added") | "\(.owner).\(.method)"' zig-out/compat/reports/*.json | sort -u
+   ```
+
+   Write an adapter for each method that does not have one yet. See the
+   [layout audit](../docs/runtime-compatibility-hashes.md). Without an adapter, a
+   call to the method panics on the older releases.
+
+5. Run the tests on the new release, and on each older release that CI covers:
+
+   ```sh
+   mise exec -- zig build test
+   mise exec -- zig build test -Dgodot-path=/path/to/older/godot
+   ```
+
+   CI also runs them with each `-Dgodot_compatibility_minimum`.
+
+   If the release adds interface functions, the tests that list them fail. Update
+   the counts in `src/gdzig.mixin.zig` and the lists in
+   `pkg/bindgen/testdata/dispatch_gates/`.
+
+6. Add the release to `.github/workflows/test.yml`, `README.md`, `CLAUDE.md` and
+   `CHANGELOG.md`.

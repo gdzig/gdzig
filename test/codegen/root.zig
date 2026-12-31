@@ -50,6 +50,16 @@ test "enums with duplicate values alias the first declared member" {
     try std.testing.expectEqual(RenderingDevice.DriverResource.driver_resource_physical_device, RenderingDevice.DriverResource.driver_resource_vulkan_physical_device);
 }
 
+test "enums with an acronym in their name are callable" {
+    // Godot's Viewport.MSAA is declared as Viewport.Msaa, and signatures must match it.
+    const sub_viewport = SubViewport.init();
+    defer sub_viewport.destroy();
+    const viewport = Viewport.upcast(sub_viewport);
+
+    viewport.setMsaa2d(.msaa_4x);
+    try std.testing.expectEqual(Viewport.Msaa.msaa_4x, viewport.getMsaa2d());
+}
+
 // Bug A: omitting an optional argument whose default is a nullable heap builtin
 // (String/StringName/Array/Dictionary/...) must materialize a real empty value.
 // Pre-fix the generated code passed `&opt.name` where the `?T` field was null, so
@@ -190,3 +200,5 @@ const AudioStreamPlaybackPolyphonic = gdzig.class.AudioStreamPlaybackPolyphonic;
 const ArrayMesh = gdzig.class.ArrayMesh;
 const RenderingDevice = gdzig.class.RenderingDevice;
 const Node = gdzig.class.Node;
+const SubViewport = gdzig.class.SubViewport;
+const Viewport = gdzig.class.Viewport;

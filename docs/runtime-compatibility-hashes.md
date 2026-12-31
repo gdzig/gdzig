@@ -10,6 +10,11 @@ For example, `OptimizedTranslation.generate` returns `true` on Godot 4.6 after
 calling the old void-returning binding. Godot 4.6 exposes no failure result.
 On newer engines, the generated modern binding returns the engine's boolean.
 
+`Image.compress` and `Image.compress_from_channels` take a compression profile
+since Godot 4.8. Older engines take an ASTC format, which is only 4x4 or 8x8. The
+adapters send 8x8 for `compress_profile_max_compression` and 4x4 for every other
+profile, including `compress_profile_compressed`, which is 6x6 on Godot 4.8.
+
 An unshimmed layout does not stop generation. Calling it on an engine in that
 range panics in a runtime-dispatch build. An inside-range minimum build reports
 a compile error when the method is analyzed. Bindgen reports missing and stale

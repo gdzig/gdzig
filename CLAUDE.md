@@ -74,7 +74,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ### Type System
 
-- Targets Zig 0.17.1 and Godot 4.7.2
+- Targets Zig 0.17.1 and Godot 4.8
 - Builtin types map to Zig equivalents based on precision setting (float/double)
 - Classes use oopz dependency for OOP-style inheritance
 - Supports both 32-bit and 64-bit architectures
@@ -93,11 +93,11 @@ Extensions define an entry point using `gdzig.entrypoint()` or `gdzig.entrypoint
 - **bbcodez** - BBCode parsing for documentation
 - **temp** - Temporary file utilities
 - **oopz** - OOP abstractions for Zig
-- **godot_cpp** - Optional source for Godot headers
 
 ## Current Status
 
-- Targeting Zig 0.17.1 with Godot 4.7.2 compatibility
+- Targeting Zig 0.17.1 with Godot 4.8. Extensions also run on Godot 4.6 and 4.7
+- To move to a new Godot release, follow `vendor/README.md`
 - Main branch for PRs: `master`
 - To see the generated code: run `zig build generated`. The generated code will be in the `gdzig/` folder.
 

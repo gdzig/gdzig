@@ -37,12 +37,14 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest]
-        godot: ["4.6.3", "4.7.2"]
+        godot: ["4.6.3", "4.7.2", "4.8.0"]
         zig: ["0.17.1", master]
         target: [native, wasm]
         exclude:
           # wasm is build-only, so one runtime version is sufficient.
           - godot: "4.6.3"
+            target: wasm
+          - godot: "4.7.2"
             target: wasm
 
     steps:
@@ -89,7 +91,10 @@ jobs:
         pair:
           - {minimum: "4.6", godot: "4.6.3"}
           - {minimum: "4.6", godot: "4.7.2"}
+          - {minimum: "4.6", godot: "4.8.0"}
           - {minimum: "4.7", godot: "4.7.2"}
+          - {minimum: "4.7", godot: "4.8.0"}
+          - {minimum: "4.8", godot: "4.8.0"}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -158,7 +163,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        minimum: ["4.6", "4.7"]
+        minimum: ["4.6", "4.7", "4.8"]
         zig: ["0.17.1", master]
     steps:
       - name: Checkout
@@ -174,7 +179,7 @@ jobs:
       - name: Setup Godot for build dependency resolution
         uses: chickensoft-games/setup-godot@v2
         with:
-          version: "4.7.2"
+          version: "4.8.0"
           use-dotnet: false
       - name: Build minimum example for wasm32-emscripten
         working-directory: example
@@ -195,12 +200,14 @@ jobs:
       matrix:
         # Compatibility target on Linux and macOS
         os: [ubuntu-latest]
-        godot: ["4.6.3", "4.7.2"]
+        godot: ["4.6.3", "4.7.2", "4.8.0"]
         zig: ["0.17.1", master]
         target: [native, wasm]
         exclude:
           # wasm is build-only, so one runtime version is sufficient.
           - godot: "4.6.3"
+            target: wasm
+          - godot: "4.7.2"
             target: wasm
         include:
           - os: macos-latest
@@ -217,6 +224,14 @@ jobs:
             target: native
           - os: macos-latest
             godot: "4.7.2"
+            zig: master
+            target: native
+          - os: macos-latest
+            godot: "4.8.0"
+            zig: "0.17.1"
+            target: native
+          - os: macos-latest
+            godot: "4.8.0"
             zig: master
             target: native
 

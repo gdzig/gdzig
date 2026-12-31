@@ -2080,19 +2080,22 @@ fn writeModuleFunctionVarargWrapper(w: *CodeWriter, function: *const Context.Fun
     try w.writeLine("}");
 }
 
-/// Converts a possibly qualified type name (e.g., "AStarGrid2D.CellShape") to use converted class prefixes.
-/// For qualified names, splits on "." and converts the class prefix.
-/// For simple names, looks them up in the appropriate ctx map (enums or flags).
+/// Converts a possibly qualified API type name to the name its generated declaration has.
+/// "Image.ASTCFormat" becomes "Image.AstcFormat": both the class and the enum are renamed.
+/// Unqualified names are looked up in the global enums or flags.
 fn convertQualifiedName(api_name: []const u8, ctx: *const Context, comptime map_type: enum { enums, flags }) []const u8 {
     // Check if it's a qualified name (contains a dot)
     if (std.mem.indexOf(u8, api_name, ".")) |dot_idx| {
         const class_api_name = api_name[0..dot_idx];
-        const enum_name = api_name[dot_idx..]; // includes the dot
+        const member_api_name = api_name[dot_idx + 1 ..];
         // Look up the class to get its converted name
         if (ctx.classes.get(class_api_name)) |class| {
-            // Return converted class name + original enum/flag suffix
+            const member_name = switch (map_type) {
+                .enums => if (class.enums.get(member_api_name)) |e| e.name else member_api_name,
+                .flags => if (class.flags.get(member_api_name)) |f| f.name else member_api_name,
+            };
             // We need to allocate, but can use the arena
-            return std.fmt.allocPrint(ctx.arena.allocator(), "{s}{s}", .{ class.name, enum_name }) catch api_name;
+            return std.fmt.allocPrint(ctx.arena.allocator(), "{s}.{s}", .{ class.name, member_name }) catch api_name;
         }
         // Fallback to original if class not found
         return api_name;
@@ -2619,6 +2622,26 @@ test "generated declaration names reject API and private mixin collisions" {
     try std.testing.expectError(error.GeneratedDeclarationCollision, checkClassDeclarationName(&cls, "probeRawAlloc"));
     try std.testing.expectError(error.GeneratedDeclarationCollision, checkClassDeclarationName(&cls, "ProbeOptions"));
     try checkClassDeclarationName(&cls, "unrelated");
+}
+
+test "qualified enum and flag references use their declared names" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var class: Context.Class = .{ .name = "Probe3d", .name_api = "Probe3D" };
+    try class.enums.put(allocator, "MSAAMode", .{ .name = "MsaaMode" });
+    try class.flags.put(allocator, "GIFlags", .{ .name = "GiFlags" });
+    var ctx: Context = .{
+        .arena = &arena,
+        .api = undefined,
+        .config = undefined,
+        .metadata = compatibility.manifest,
+    };
+    try ctx.classes.put(allocator, "Probe3D", class);
+
+    try std.testing.expectEqualStrings("Probe3d.MsaaMode", convertQualifiedName("Probe3D.MSAAMode", &ctx, .enums));
+    try std.testing.expectEqualStrings("Probe3d.GiFlags", convertQualifiedName("Probe3D.GIFlags", &ctx, .flags));
+    try std.testing.expectEqualStrings("Unknown.MSAAMode", convertQualifiedName("Unknown.MSAAMode", &ctx, .enums));
 }
 
 test "legacy writer guards runtime ranges and omits declarations above a minimum" {

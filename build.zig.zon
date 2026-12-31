@@ -18,10 +18,6 @@
             .hash = "N-V-__8AADn0DwBtrxa-qJrkru1KtGp4EA9dRIuW2x70KtFc",
             .lazy = true,
         },
-        .godot_cpp = .{
-            .url = "https://github.com/godotengine/godot-cpp/archive/refs/tags/10.0.0-stable.tar.gz",
-            .hash = "N-V-__8AAPiBDgI4ZFSc7fNDjGwiILwckhuE6UrxqNraBX0S",
-        },
         .godot_versions = .{
             .url = "git+https://github.com/gdzig/godot-versions.git#703dec5f5bebb1cde9fed1e19ca2b5b754e1d968",
             .hash = "godot-0.0.0-Nast2oBZBwC-kvaWK7V5Q7E2IVcUWtWA3JWRNPW-RYBJ",

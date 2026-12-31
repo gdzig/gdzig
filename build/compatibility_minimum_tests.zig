@@ -7,6 +7,7 @@ pub fn add(
     optimize: std.builtin.OptimizeMode,
     godot: Build.LazyPath,
     minimum: ?[]const u8,
+    snapshot: Version,
 ) void {
     // Only explicit minima have a compile-time ABI worth inspecting.
     if (minimum != null) {
@@ -35,6 +36,7 @@ pub fn add(
     // Share the selected identity with normal, host-counter and installed IPC fixtures.
     const fixture_options = b.addOptions();
     fixture_options.addOption([]const u8, "compatibility_minimum", minimum orelse "none");
+    fixture_options.addOption([3]u32, "snapshot_version", .{ snapshot.major, snapshot.minor, snapshot.patch });
     const fixture_options_mod = fixture_options.createModule();
     const options = b.addOptions();
     options.addOption([]const u8, "entry_symbol", "gdextension_entry");
@@ -182,3 +184,5 @@ const std = @import("std");
 const Build = std.Build;
 
 const api = @import("api.zig");
+
+const Version = @import("../pkg/common/version.zig").Version;

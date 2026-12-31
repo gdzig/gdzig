@@ -1,3 +1,6 @@
+/// The vendored API snapshot that the bindings are generated from.
+const api_path = "vendor/extension_api.json";
+
 const Generated = struct {
     run: *Build.Step.Run,
     candidate: Build.LazyPath,
@@ -8,7 +11,9 @@ const Generator = struct {
     b: *Build,
     extractor: *Build.Step.Compile,
     merger: *Build.Step.Compile,
-    /// Vendored or regenerated header for the current snapshot.
+    /// Version of the vendored API snapshot.
+    current_version: []const u8,
+    /// Vendored header for the current snapshot.
     current_header: Build.LazyPath,
     extracted: std.StringHashMapUnmanaged(Build.LazyPath) = .empty,
 
@@ -19,9 +24,9 @@ const Generator = struct {
 
     /// Choose the vendored files or the resolved historical release files.
     fn sourcePaths(self: *Generator, comptime owner: type, version: []const u8) ?Paths {
-        if (std.mem.eql(u8, version, cached.current.version)) {
+        if (std.mem.eql(u8, version, self.current_version)) {
             return .{
-                .api = self.b.path("vendor/extension_api.json"),
+                .api = self.b.path(api_path),
                 .header = self.current_header,
             };
         }
@@ -53,7 +58,7 @@ const Generator = struct {
         expect: ?Build.LazyPath,
     ) ?Generated {
         const b = self.b;
-        const current = self.extract(owner, cached.current.version) orelse return null;
+        const current = self.extract(owner, self.current_version) orelse return null;
         var previous: ?Build.LazyPath = null;
         var last: ?*Build.Step.Run = null;
         var reports: std.ArrayList(Build.LazyPath) = .empty;
@@ -90,13 +95,46 @@ const Generator = struct {
 pub const Options = struct {
     /// Requested stable compatibility minimum, or null for the cached snapshot.
     minimum: ?Version,
-    /// Vendored or regenerated header for the current snapshot.
+    /// Version of the vendored API snapshot, from `snapshotVersion`.
+    snapshot: Version,
+    /// Vendored header for the current snapshot.
     header: Build.LazyPath,
 };
 
 pub const Selection = struct {
     manifest: Build.LazyPath,
 };
+
+/// Read the version of the vendored API snapshot from its header.
+/// The compatibility cache can't provide it: during an update it still names the old release.
+pub fn snapshotVersion(b: *Build) Version {
+    // Zig caches the configured build, so a new snapshot must invalidate it.
+    b.dependOnFileContents(b.path(api_path));
+    return readSnapshotVersion(b) catch |err|
+        std.debug.panic("cannot read the Godot version from " ++ api_path ++ ": {t}", .{err});
+}
+
+fn readSnapshotVersion(b: *Build) !Version {
+    const io = b.graph.io;
+    var file = try b.root.root_dir.handle.openFile(io, api_path, .{});
+    defer file.close(io);
+
+    // Godot writes the header object first, so the 12 MB file needs no full parse.
+    var buffer: [1024]u8 = undefined;
+    const start = buffer[0..try file.readPositionalAll(io, &buffer, 0)];
+    return .{
+        .major = try headerNumber(start, "version_major"),
+        .minor = try headerNumber(start, "version_minor"),
+        .patch = try headerNumber(start, "version_patch"),
+    };
+}
+
+fn headerNumber(json: []const u8, comptime key: []const u8) !u32 {
+    const prefix = "\"" ++ key ++ "\":";
+    const begin = (std.mem.indexOf(u8, json, prefix) orelse return error.MissingVersion) + prefix.len;
+    const end = std.mem.indexOfScalarPos(u8, json, begin, ',') orelse return error.MissingVersion;
+    return std.fmt.parseInt(u32, std.mem.trim(u8, json[begin..end], " "), 10);
+}
 
 /// Register the metadata tooling and maintenance steps, then select the manifest.
 /// Returns null when an on-demand minimum needs the optional `godot_versions`
@@ -124,6 +162,11 @@ pub fn setup(b: *Build, comptime owner: type, options: Options) ?Selection {
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = audit_mod })).step);
     var generator: Generator = .{
         .b = b,
+        .current_version = b.fmt("{d}.{d}.{d}", .{
+            options.snapshot.major,
+            options.snapshot.minor,
+            options.snapshot.patch,
+        }),
         .current_header = options.header,
         .extractor = b.addExecutable(.{ .name = "gdzig-compat-extract", .root_module = extract_mod }),
         .merger = b.addExecutable(.{ .name = "gdzig-compat-metadata", .root_module = merge_mod }),
@@ -145,16 +188,12 @@ pub fn setup(b: *Build, comptime owner: type, options: Options) ?Selection {
 
     const cached_path = b.path("pkg/bindgen/generated/compatibility.zon");
     const minimum = options.minimum orelse return .{ .manifest = cached_path };
-    const current_result: error{InvalidVersion}!Version = .parseStrict(cached.current.version);
-    const current = current_result catch {
-        @panic("invalid current version in vendored compatibility cache");
-    };
-    if (minimum.gt(current)) {
+    if (minimum.gt(options.snapshot)) {
         std.debug.panic("Godot minimum {d}.{d}.{d} is newer than snapshot {s}", .{
             minimum.major,
             minimum.minor,
             minimum.patch,
-            cached.current.version,
+            generator.current_version,
         });
     }
     inline for (cached.targets) |target| {
@@ -170,7 +209,7 @@ pub fn setup(b: *Build, comptime owner: type, options: Options) ?Selection {
     // Only this uncached branch can request the optional godot_versions resolver.
     _ = b.lazyImport(owner, "godot_versions") orelse return null;
     const version = b.fmt("{d}.{d}.{d}", .{ minimum.major, minimum.minor, minimum.patch });
-    const current_records = generator.extract(owner, cached.current.version) orelse return null;
+    const current_records = generator.extract(owner, generator.current_version) orelse return null;
     const old_records = generator.extract(owner, version) orelse return null;
 
     // Preserve every cached target and merge exactly one requested release.
@@ -190,7 +229,7 @@ pub fn setup(b: *Build, comptime owner: type, options: Options) ?Selection {
 
 /// Register preview, update and check maintenance steps for the requested releases.
 fn addMaintenance(b: *Build, comptime owner: type, generator: *Generator) void {
-    const old = b.option([]const u8, "old", "Exact releases: all, a comma list, or all,<extra>");
+    const old = b.option([]const u8, "old", "Exact releases: all (cached and vendored), a comma list, or all,<extra>");
     const preview = b.step("compat-metadata", "Install cache and per-release reports to zig-out/compat");
     const update = b.step("update-compat-metadata", "Regenerate the full vendored compatibility cache");
     const check = b.step("check-compat-metadata", "Compare full regeneration with the vendored cache");
@@ -199,7 +238,7 @@ fn addMaintenance(b: *Build, comptime owner: type, generator: *Generator) void {
         for ([_]*Build.Step{ preview, update, check }) |step| step.dependOn(&failure.step);
         return;
     };
-    const versions = requestedVersions(b, request) catch {
+    const versions = requestedVersions(b, request, generator.current_version) catch {
         const failure = b.addFail("old requires exact stable numeric releases or all");
         for ([_]*Build.Step{ preview, update, check }) |step| step.dependOn(&failure.step);
         return;
@@ -246,12 +285,13 @@ fn toolModule(
     });
 }
 
-fn requestedVersions(b: *Build, request: []const u8) ![]const []const u8 {
+fn requestedVersions(b: *Build, request: []const u8, current: []const u8) ![]const []const u8 {
     var versions: std.ArrayList([]const u8) = .empty;
     var pieces = std.mem.splitScalar(u8, request, ',');
     while (pieces.next()) |piece| {
         if (std.mem.eql(u8, piece, "all")) {
             inline for (cached.targets) |target| try appendUnique(b, &versions, target.source.version);
+            try appendUnique(b, &versions, current);
         } else {
             const version: Version = try .parseStrict(piece);
             const canonical = b.fmt("{d}.{d}.{d}", .{ version.major, version.minor, version.patch });
