@@ -1,5 +1,7 @@
 # HEAD
 
+- **Fixed `Callable.bind` and `gdzig.general.str` crashes**: Both now read the native value Godot returns. Before, every call panicked with `attempt to use null value`.
+- **Builtin vararg methods accept `Variant` arguments**: `Callable.bind`, `call`, `callDeferred`, `rpc`, `rpcId` and `Signal.emit` take a `Variant` as is. The caller still owns it.
 - **Fixed crashes after an extension reload**: The entry point now creates a new registry on every load, so the editor can unload and load a `reloadable` extension again. Instance bindings no longer live in global memory pools that were freed on exit. On Godot 4.6 and later, an object that survives a reload also drops its old destroy binding, so `destroy()` works on it afterwards. `PropertyListInstanceBinding.cleanup()` and `DestroyInstanceBinding.cleanup()` are gone. A custom entry point must drop those calls and create its registry inside the entry point, before it registers classes.
 
 - **Compile-time interface gates for minimum builds**: A `-Dgodot_compatibility_minimum` build now folds optional GDExtension interface availability at compile time. Interfaces absent at the floor become null fields with no lookup, and interfaces present at the floor are requested unconditionally. A 4.6 floor build therefore emits no lookups for the three 4.7-only interfaces, including `classdb_construct_object3`, `classdb_register_extension_class6`, and `variant_get_type_by_name`. Default builds keep the runtime version gate.

@@ -210,7 +210,7 @@ fn writeBuiltinConstructor(w: *CodeWriter, builtin_name: []const u8, constructor
             builtin_name,
         });
     }
-    try writeFunctionFooter(w, constructor, null, ctx);
+    try writeFunctionFooter(w, constructor, ctx);
     if (!constructor.can_init_directly) {
         try w.printLine(
             \\var {0s}_ptr: c.GDExtensionPtrConstructor = null;
@@ -303,7 +303,7 @@ fn writeBuiltinMethod(w: *CodeWriter, builtin_name: []const u8, method: *const C
             if (method.return_type != .void) "@ptrCast(&result)" else "null",
         });
     }
-    try writeFunctionFooter(w, method, null, ctx);
+    try writeFunctionFooter(w, method, ctx);
     try w.printLine(
         \\var {0s}_ptr: c.GDExtensionPtrBuiltInMethod = null;
     , .{method.name});
@@ -344,7 +344,7 @@ fn writeBuiltinOperator(w: *CodeWriter, builtin_name: []const u8, operator: *con
     w.indent -= 1;
     try w.writeLine(");");
 
-    try writeFunctionFooter(w, operator, null, ctx);
+    try writeFunctionFooter(w, operator, ctx);
     try w.printLine(
         \\var {0s}_ptr: c.GDExtensionPtrOperatorEvaluator = null;
     , .{operator.name});
@@ -704,7 +704,7 @@ fn writeClassFunction(w: *CodeWriter, class: *const Context.Class, function: *co
             "null",
     });
 
-    try writeFunctionFooter(w, function, class, ctx);
+    try writeFunctionFooter(w, function, ctx);
     try w.printLine(
         \\var {0s}_ptr: c.GDExtensionMethodBindPtr = null;
     , .{function.name});
@@ -957,8 +957,15 @@ fn writeFunctionAlloc(w: *CodeWriter, function: *const Context.Function, class: 
     w.indent -= 1;
     try w.writeLine("};");
 
-    // Return variable
-    try w.writeLine("var result: Variant = .nil;");
+    // Class binds write their result as a Variant. Utility functions write it as the declared type.
+    const has_typed_result = class == null and function.return_type != .void and function.return_type != .variant;
+    if (has_typed_result) {
+        try w.writeAll("var result = std.mem.zeroes(");
+        try writeTypeAtReturn(w, &function.return_type, class, ctx);
+        try w.writeLine(");");
+    } else {
+        try w.writeLine("var result: Variant = .nil;");
+    }
 
     // Method bind lookup and call
     if (class) |cls| {
@@ -996,7 +1003,9 @@ fn writeFunctionAlloc(w: *CodeWriter, function: *const Context.Function, class: 
         .class => try w.writeLine("return @ptrCast(result);"),
         .variant => try w.writeLine("return result;"),
         .void => {},
-        else => {
+        else => if (has_typed_result) {
+            try w.writeLine("return result;");
+        } else {
             try w.writeAll("return result.as(");
             try writeTypeAtReturn(w, &function.return_type, class, ctx);
             try w.writeLine(").?;");
@@ -1300,7 +1309,7 @@ fn writeFunctionHeader(w: *CodeWriter, function: *const Context.Function, class:
     try writeFunctionOptions(w, function, class, ctx);
     if (function.is_vararg) {
         try w.writeLine(
-            \\/// Guarantees no allocations when calling across the FFI. Passing Transform2d, Aabb, Basis, Transform3d, or Projection is a compile error; use the Alloc variant.
+            \\/// Guarantees no allocations when calling across the FFI. Passing Transform2d, Aabb, Basis, Transform3d, or Projection is a compile error; pass a Variant instead.
             \\///
         );
     }
@@ -1436,16 +1445,17 @@ fn writeFunctionHeader(w: *CodeWriter, function: *const Context.Function, class:
         // Comptime verification that vararg types don't allocate
         try w.printLine(
             \\inline for (0..@"...".len) |_i| {{
-            \\    if (comptime Variant.Tag.allocatesForType(@TypeOf(@"..."[_i]))) {{
-            \\        @compileError(@typeName(@TypeOf(@"..."[_i])) ++ " allocates as Variant; use {s}Alloc() or pass a Variant instead.");
+            \\    if (@TypeOf(@"..."[_i]) != Variant and comptime Variant.Tag.allocatesForType(@TypeOf(@"..."[_i]))) {{
+            \\        @compileError(@typeName(@TypeOf(@"..."[_i])) ++ " allocates as Variant; pass a Variant instead.");
             \\    }}
             \\}}
-        , .{function.name});
+        , .{});
 
         // Build varargs array
         try w.writeLine("var _varargs: [@\"...\".len]Variant = undefined;");
-        try w.writeLine("inline for (0..@\"...\".len) |_i| _varargs[_i] = Variant.init(@TypeOf(@\"...\"[_i]), @\"...\"[_i]);");
-        try w.writeLine("defer for (&_varargs) |*v| v.deinit();");
+        // A Variant argument stays owned by the caller, so it is borrowed and not released.
+        try w.writeLine("inline for (0..@\"...\".len) |_i| _varargs[_i] = if (@TypeOf(@\"...\"[_i]) == Variant) @\"...\"[_i] else Variant.init(@TypeOf(@\"...\"[_i]), @\"...\"[_i]);");
+        try w.writeLine("defer inline for (0..@\"...\".len) |_i| if (@TypeOf(@\"...\"[_i]) != Variant) _varargs[_i].deinit();");
 
         try w.printLine("var args: [{d} + @\"...\".len]c.GDExtensionConstTypePtr = undefined;", .{param_count});
 
@@ -1483,9 +1493,7 @@ fn writeFunctionHeader(w: *CodeWriter, function: *const Context.Function, class:
 
     // Return variable
     if (function.return_type != .void) {
-        if (function.is_vararg) {
-            try w.writeLine("var result: Variant = .nil;");
-        } else if (function.type_selected_scalar != .none) {
+        if (function.type_selected_scalar != .none) {
             switch (function.return_type) {
                 .float => try w.writeLine("var result: f64 = 0;"),
                 .int => try w.writeLine("var result: i64 = 0;"),
@@ -1630,7 +1638,7 @@ fn writeValue(w: *CodeWriter, value: Context.Value, ctx: *const Context) !void {
     }
 }
 
-fn writeFunctionFooter(w: *CodeWriter, function: *const Context.Function, class: ?*const Context.Class, ctx: *const Context) !void {
+fn writeFunctionFooter(w: *CodeWriter, function: *const Context.Function, ctx: *const Context) !void {
     switch (function.type_selected_scalar) {
         .none => {},
         .float => {
@@ -1655,7 +1663,6 @@ fn writeFunctionFooter(w: *CodeWriter, function: *const Context.Function, class:
             );
         },
 
-        // Variant return types can always be returned directly, even in a vararg function.
         .variant => {
             try w.writeLine(
                 \\return result;
@@ -1665,12 +1672,7 @@ fn writeFunctionFooter(w: *CodeWriter, function: *const Context.Function, class:
         // Void does nothing.
         .void => {},
 
-        // Vararg and operator functions cast to the return type, fixed arity return directly.
-        else => if (function.is_vararg) {
-            try w.writeAll("return result.as(");
-            try writeTypeAtReturn(w, &function.return_type, class, ctx);
-            try w.writeLine(").?;");
-        } else switch (wideSlot(&function.return_type, ctx)) {
+        else => switch (wideSlot(&function.return_type, ctx)) {
             // Narrow the int64 result slot back to the declared sub-8-byte return type.
             .none => try w.writeLine("return result;"),
             .int => try w.writeLine("return @intCast(result);"),
@@ -2003,7 +2005,7 @@ fn writeModuleFunction(w: *CodeWriter, function: *const Context.Function, ctx: *
         function.hash.?,
         if (function.return_type != .void) "@ptrCast(&result)" else "null",
     });
-    try writeFunctionFooter(w, function, null, ctx);
+    try writeFunctionFooter(w, function, ctx);
     try w.printLine(
         \\var {0s}_ptr: c.GDExtensionPtrUtilityFunction = null;
         \\
