@@ -19,8 +19,8 @@
             .lazy = true,
         },
         .godot_versions = .{
-            .url = "git+https://github.com/gdzig/godot-versions.git#cd79d92886114932daee9abc4a96353b2539a0f2",
-            .hash = "godot-0.0.0-Nast2tuoBwDHgf_brwm45C0kaHBd5rsXy7fH689c3OIf",
+            .url = "git+https://github.com/gdzig/godot-versions.git#a4bcb2182c49361400456037c70014a62063d68a",
+            .hash = "godot-0.0.0-Nast2kvEBwCNvFmdlmH7Xn4ocCKh7DgZfPaGft56mfkg",
             .lazy = true,
         },
         .oopz = .{
