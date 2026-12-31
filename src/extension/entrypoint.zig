@@ -2,6 +2,13 @@
 
 pub const std_options: std.Options = if (@hasDecl(extension, "std_options")) extension.std_options else .{};
 
+/// std has no thread-safe page allocator for wasm. Emscripten's libc allocator is thread-safe.
+pub const os = if (builtin.target.cpu.arch.isWasm() and !builtin.single_threaded) struct {
+    pub const heap = struct {
+        pub const page_allocator = std.heap.c_allocator;
+    };
+} else struct {};
+
 var registry: gdzig.extension.Registry = .init(gdzig.engine_allocator);
 
 comptime {
@@ -62,6 +69,7 @@ test "extension entrypoint consumes the version read during dispatch initializat
 }
 
 const std = @import("std");
+const builtin = @import("builtin");
 
 const extension = @import("extension");
 
