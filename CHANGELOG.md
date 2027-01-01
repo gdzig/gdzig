@@ -1,5 +1,7 @@
 # HEAD
 
+- **Unified type map**: `gdzig.type_map.describe(T)` reports the category, variant type, argument metadata and ptrcall slot kind of a Zig type at compile time. Method argument and return metadata is now derived from it.
+
 - **Async coroutines and resource loading**:
   - Added typed async resource loading directly on `gdzig.async.Coroutine` (`gdzig.Coroutine` / `gdzig.Fiber`), returning an owned `gdzig.Ref(T)` with optional `type_hint`, `on_progress` callbacks, configurable `cache_mode` / `use_sub_threads` / polling clock / polling interval / timeout, clean cancellation unwinding, and leak-free `error.TypeMismatch` downcast handling.
   - Exported `LoadThreadedError`, `LoadThreadedOptions`, and `LoadThreadedProgressFn` from `gdzig.async` and top-level `gdzig`.

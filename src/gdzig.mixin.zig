@@ -24,6 +24,8 @@ pub const global = @import("global.zig");
 pub const math = @import("math.zig");
 pub const random = @import("random.zig");
 pub const simd = @import("simd.zig");
+/// Compile-time description of how a Zig type crosses the Godot boundary.
+pub const type_map = @import("type_map.zig");
 /// Containers that share the engine's native type constraints and keep the reference semantics of Array and Dictionary.
 const typed_containers = @import("typed_containers.zig");
 pub const containers = typed_containers;

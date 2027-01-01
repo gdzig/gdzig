@@ -31,21 +31,8 @@ fn boxedDefault(comptime value: default_arguments.Value) Variant {
 /// `gdzig.Ref(T)` stay `.none`. Integer and floating-point scalars report their
 /// exact width.
 pub fn argumentMetadataForType(comptime T: type) classdb.MethodArgumentMetadata {
-    if (comptime class.isNullableClassPtr(T) or owned.isRef(T)) return .none;
-    if (comptime class.isRequiredClassPtr(T)) return .object_is_required;
-    return switch (T) {
-        i8 => .int_is_int8,
-        i16 => .int_is_int16,
-        i32 => .int_is_int32,
-        i64 => .int_is_int64,
-        u8 => .int_is_uint8,
-        u16 => .int_is_uint16,
-        u32 => .int_is_uint32,
-        u64 => .int_is_uint64,
-        f32 => .real_is_float,
-        f64 => .real_is_double,
-        else => .none,
-    };
+    const kind = comptime type_map.describe(T).metadata;
+    return @field(classdb.MethodArgumentMetadata, @tagName(kind));
 }
 
 /// Downgrades `.object_is_required` to `.none` when running on Godot < 4.6.
@@ -787,6 +774,40 @@ test "Variant defaults supplied through manual registration remain borrowed" {
     try std.testing.expectEqual(42, result.as(i64).?);
 }
 
+test "type_map classifies generated engine types the same way as the class and owned predicates" {
+    const Node = gdzig.class.Node;
+    const Resource = gdzig.class.Resource;
+    const CustomNode = struct {
+        base: *Node,
+    };
+    const DerivedCustomNode = struct {
+        base: *CustomNode,
+    };
+    const CustomResource = struct {
+        base: *Resource,
+    };
+
+    inline for (.{
+        *Node,       ?*Node,              *Resource,       ?*Resource,
+        *CustomNode, ?*DerivedCustomNode, *CustomResource, *gdzig.class.StyleBoxFlat,
+        *const Node,
+    }) |T| {
+        const info = type_map.describe(T);
+        try std.testing.expectEqual(comptime class.isRequiredClassPtr(T), info.category == .class_ptr_required);
+        try std.testing.expectEqual(comptime class.isNullableClassPtr(T), info.category == .class_ptr_nullable);
+        try std.testing.expectEqual(comptime class.isRefCountedPtr(T), info.abi_slot == .ref_handle);
+    }
+
+    const handle = type_map.describe(gdzig.Ref(Resource));
+    try std.testing.expectEqual(type_map.Category.ref_counted_handle, handle.category);
+    try std.testing.expectEqual(classdb.MethodArgumentMetadata.none, argumentMetadataForType(gdzig.Ref(Resource)));
+
+    // Types without width metadata must keep reporting none.
+    inline for (.{ void, bool, usize, isize, c_int, []const u8, anyerror!i32, gdzig.builtin.String, gdzig.builtin.Vector3 }) |T| {
+        try std.testing.expectEqual(classdb.MethodArgumentMetadata.none, argumentMetadataForType(T));
+    }
+}
+
 test "argumentMetadataForType and sanitizeMetadataForApi distinguish required objects, nullable objects, and scalar widths" {
     const Node = gdzig.class.Node;
     const Resource = gdzig.class.Resource;
@@ -914,6 +935,7 @@ const ptrcall = @import("../class/ptrcall.zig");
 const default_arguments = @import("default_arguments.zig");
 
 const owned = @import("../owned.zig");
+const type_map = @import("../type_map.zig");
 
 const property_hint = @import("property_hint.zig");
 
