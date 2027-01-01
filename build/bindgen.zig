@@ -16,7 +16,7 @@ pub fn build(b: *Build, options: BuildOptions) *Build.Step.Compile {
     //
 
     const bbcodez = b.dependency("bbcodez", .{ .target = target, .optimize = optimize });
-    const casez = b.dependency("casez", .{ .target = target, .optimize = optimize });
+    const casez = b.dependency("casez", .{});
 
     const common_mod = common.build(b, .{
         .target = target,
@@ -32,7 +32,6 @@ pub fn build(b: *Build, options: BuildOptions) *Build.Step.Compile {
     });
 
     const gdextension_mod = gdextension.build(b, .{
-        .headers = options.headers,
         .target = target,
         .optimize = optimize,
     });
@@ -61,6 +60,7 @@ pub fn build(b: *Build, options: BuildOptions) *Build.Step.Compile {
             .{ .name = "casez", .module = casez.module("casez") },
             .{ .name = "common", .module = common_mod },
             .{ .name = "compat", .module = compat_mod },
+            .{ .name = "zig_compat", .module = b.createModule(.{ .root_source_file = b.path("src/compat.zig") }) },
             .{ .name = "gdextension", .module = gdextension_mod },
         },
     });

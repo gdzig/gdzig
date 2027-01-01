@@ -1,12 +1,14 @@
 # Vendored Godot API inputs
 
-The default build uses two checked-in files. Godot exports both of them:
+Godot exports two of the checked-in files:
 
 - `extension_api.json` is the extension API, with documentation.
 - `gdextension_interface.h` is the GDExtension interface header.
 
-These files keep normal builds independent of the local Godot version. Do not edit
-them by hand. Export both from the same Godot release, so that they always match.
+Export both from the same Godot release. The third file, `gdextension_interface.zig`,
+contains the translated Godot declarations, not the translating host's system headers.
+The target supplies the widths of `usize` and `wchar_t`. Do not edit these files by hand.
+Normal builds do not download or run a C translator.
 
 ## Update to a new Godot release
 
@@ -22,6 +24,19 @@ them by hand. Export both from the same Godot release, so that they always match
    ```sh
    (cd vendor && mise exec -- godot --headless --dump-extension-api-with-docs --dump-gdextension-interface)
    ```
+
+   Regenerate the Zig interface from that header with Zig 0.17.1. This maintenance
+   step needs Python 3, curl, tar and GitHub access. It verifies pinned archives of
+   translate-c and arocc before building them in a temporary directory.
+
+   ```sh
+   mise exec -- python3 tools/translate/regenerate.py
+   mise exec -- python3 tools/translate/regenerate.py --check
+   ```
+
+   Commit the Zig interface with the header. CI runs `--check` to catch stale output.
+   If a new header introduces platform-dependent types, check their ABI on native
+   and web targets before accepting the translation.
 
 3. Regenerate the compatibility metadata. `all` means every release already in the
    metadata, plus the release you exported:

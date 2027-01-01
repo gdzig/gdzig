@@ -111,7 +111,7 @@ pub fn add(
         "test-compatibility-minimum-entrypoint",
         "Check real normal and IPC entrypoint ordering with isolated host counters",
     ).dependOn(&host_run.step);
-    b.top_level_steps.get("test").?.step.dependOn(&host_run.step);
+    compat.package(b).top_level_steps.get("test").?.step.dependOn(&host_run.step);
 
     // Compile the real normal entrypoint and install its minimal Godot project in cache.
     const fixture = b.createModule(.{
@@ -163,7 +163,7 @@ pub fn add(
         .root_module = checker_module,
     });
     const checker_run = b.addRunArtifact(b.addTest(.{ .root_module = checker_module }));
-    b.top_level_steps.get("test").?.step.dependOn(&checker_run.step);
+    compat.package(b).top_level_steps.get("test").?.step.dependOn(&checker_run.step);
     b.step(
         "test-compatibility-minimum-checker",
         "Run bounded startup checker assertions",
@@ -184,5 +184,7 @@ const std = @import("std");
 const Build = std.Build;
 
 const api = @import("api.zig");
+
+const compat = @import("compat.zig");
 
 const Version = @import("../pkg/common/version.zig").Version;

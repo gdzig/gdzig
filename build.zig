@@ -71,7 +71,6 @@ pub fn build(b: *Build) !void {
     //
 
     const gdextension_mod = gdextension.build(b, .{
-        .headers = headers,
         .target = target,
         .optimize = optimize,
     });
@@ -243,7 +242,7 @@ pub fn build(b: *Build) !void {
         test_step.dependOn(&run_tests_extension_entrypoint.step);
         test_step.dependOn(&run_tests_harness_entrypoint.step);
 
-        var tests_dir = try b.root.root_dir.handle.openDir(b.graph.io, "test", .{ .iterate = true });
+        var tests_dir = try compat.root(b).root_dir.handle.openDir(b.graph.io, "test", .{ .iterate = true });
         defer tests_dir.close(b.graph.io);
 
         var iter = tests_dir.iterate();
@@ -259,6 +258,9 @@ pub fn build(b: *Build) !void {
                 },
             });
 
+            if (std.mem.eql(u8, entry.name, "variant")) {
+                test_mod.addImport("zig_compat", b.createModule(.{ .root_source_file = b.path("src/compat.zig") }));
+            }
             if (std.mem.eql(u8, entry.name, "compatibility_minimum") or std.mem.eql(u8, entry.name, "compat")) {
                 const fixture_options = b.addOptions();
                 fixture_options.addOption([]const u8, "compatibility_minimum", minimum_text orelse "none");
@@ -329,6 +331,8 @@ pub const InitializationLevel = api.InitializationLevel;
 const bindgen = @import("build/bindgen.zig");
 
 const common = @import("build/common.zig");
+
+const compat = @import("build/compat.zig");
 
 const compat_metadata = @import("build/compat_metadata.zig");
 

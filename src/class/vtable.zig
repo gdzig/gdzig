@@ -194,11 +194,7 @@ test "VTable ptrcall marshals virtual params at engine width" {
         negative = -7,
     };
 
-    const Flags = packed struct(u32) {
-        alpha: bool = false,
-        beta: bool = false,
-        _padding: u30 = 0,
-    };
+    const Flags = compat.TestFlags(u32, &.{ "alpha", "beta", "_padding" });
 
     const Probe = struct {
         got_i32: i32 = 0,
@@ -271,11 +267,7 @@ test "VTable ptrcall marshals virtual returns at engine width" {
         neg = -300,
     };
 
-    const Flags = packed struct(u16) {
-        a: bool = false,
-        b: bool = false,
-        _padding: u14 = 0,
-    };
+    const Flags = compat.TestFlags(u16, &.{ "a", "b", "_padding" });
 
     const Returns = struct {
         pub fn _retI32(_: *@This()) i32 {
@@ -368,5 +360,7 @@ const c = @import("gdextension");
 
 const gdzig = @import("gdzig");
 const class = gdzig.class;
+
+const compat = @import("../compat.zig");
 
 const ptrcall = @import("ptrcall.zig");

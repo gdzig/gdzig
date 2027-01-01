@@ -22,7 +22,7 @@ pub const Function = struct {
 };
 
 const std = @import("std");
-const ArrayList = std.ArrayListUnmanaged;
+const ArrayList = std.ArrayList;
 const StringHashMap = std.StringHashMapUnmanaged;
 
 const Version = @import("common").Version;

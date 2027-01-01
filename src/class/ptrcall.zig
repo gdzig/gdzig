@@ -35,7 +35,7 @@ pub fn readArg(comptime T: type, raw_p_arg: ?*const anyopaque) T {
         .float => @floatCast(@as(*const f64, @ptrCast(@alignCast(p_arg))).*),
         .@"enum" => |info| @fromBackingInt(@intCast(@as(info.tag_type, @intCast(readIntSlot(info.tag_type, p_arg))))),
         .@"struct" => |info| blk: {
-            if (info.layout != .@"packed") break :blk @as(*const T, @ptrCast(@alignCast(p_arg))).*;
+            if (info.layout != compat.bit_layout) break :blk @as(*const T, @ptrCast(@alignCast(p_arg))).*;
             const Backing = info.backing_integer.?;
             break :blk @bitCast(@as(Backing, @intCast(readIntSlot(Backing, p_arg))));
         },
@@ -56,7 +56,7 @@ pub fn writeReturn(comptime T: type, raw_p_ret: ?*anyopaque, value: T) void {
         .float => @as(*f64, @ptrCast(@alignCast(p_ret))).* = value,
         .@"enum" => |info| writeIntSlot(info.tag_type, p_ret, @backingInt(value)),
         .@"struct" => |info| {
-            if (info.layout != .@"packed") {
+            if (info.layout != compat.bit_layout) {
                 @as(*T, @ptrCast(@alignCast(p_ret))).* = value;
                 return;
             }
@@ -87,5 +87,7 @@ fn writeIntSlot(comptime Int: type, p_ret: *anyopaque, value: anytype) void {
 }
 
 const std = @import("std");
+
+const compat = @import("../compat.zig");
 
 const slot = @import("../slot.zig");

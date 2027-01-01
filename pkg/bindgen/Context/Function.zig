@@ -379,7 +379,7 @@ pub fn fromClassGetter(allocator: Allocator, class_name: []const u8, name: []con
     self.base = class_name;
     self.self = if (is_singleton) .singleton else .{ .constant = class_name };
     self.is_vararg = false;
-    self.parameters = .{};
+    self.parameters = .empty;
     self.return_type = @"type";
 
     return self;
@@ -557,9 +557,9 @@ pub const Parameter = struct {
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const ArrayList = std.ArrayListUnmanaged;
+const ArrayList = std.ArrayList;
 const StaticStringMap = std.StaticStringMap;
-const StringArrayHashMap = std.StringArrayHashMapUnmanaged;
+const StringArrayHashMap = std.array_hash_map.String;
 const testing = std.testing;
 const Ast = std.zig.Ast;
 const Node = Ast.Node;

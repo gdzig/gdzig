@@ -6,8 +6,8 @@
 
     .dependencies = .{
         .bbcodez = .{
-            .url = "git+https://github.com/gdzig/bbcodez#35f389efd2d345549b633b9de9a4f1d77988684e",
-            .hash = "bbcodez-0.0.1-dev-YlrOBvmhAQAnZ6CPRwV8Ymt64t4GicfTA-75EbAKnooK",
+            .url = "git+https://github.com/gdzig/bbcodez#e0eb56b12a03cf055c44bb9581a25c5e9b58f913",
+            .hash = "bbcodez-0.0.1-dev-YlrOBnipAQBmrpGUb3i7VODn1szqVrh9xR4yrE4BbATF",
         },
         .casez = .{
             .url = "git+https://github.com/gdzig/casez#6864e2e35066bfce8a4b2a55543c9123e8b19535",
@@ -19,17 +19,13 @@
             .lazy = true,
         },
         .godot_versions = .{
-            .url = "git+https://github.com/gdzig/godot-versions.git#a4bcb2182c49361400456037c70014a62063d68a",
-            .hash = "godot-0.0.0-Nast2kvEBwCNvFmdlmH7Xn4ocCKh7DgZfPaGft56mfkg",
+            .url = "git+https://github.com/gdzig/godot-versions.git#2129adfb48aa32d2e8514b6665a36fba008a6ee4",
+            .hash = "godot-0.0.0-Nast2pDMBwCLjZLp4m23lbG6W57hP39_CIHczyeqDfrZ",
             .lazy = true,
         },
         .oopz = .{
-            .url = "git+https://github.com/gdzig/oopz#2a9fac7d3ffe134608ed56d3b49211f546c0b729",
-            .hash = "oopz-0.0.0-pFJy_QxZAABRjZk6dXmOZYLL8qIS-6guAChEFOP9BqTf",
-        },
-        .translate_c = .{
-            .url = "git+https://codeberg.org/ziglang/translate-c#02ff0c523fb92a38939b04d0145c4a9602a74d56",
-            .hash = "translate_c-2.0.0-Q_BUWltOBwBYABF84EUL208pIFeUIwbBs29FmVBaafN5",
+            .url = "git+https://github.com/gdzig/oopz#d9e4299b165f351cdcb6fbcecdd1a1b6eb9263dc",
+            .hash = "oopz-0.0.0-pFJy_RxZAACPz5O0LMXOmhe8HbI431u_Kfd_W3Fz_jT2",
         },
     },
 

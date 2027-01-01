@@ -92,7 +92,7 @@ fn addExtensionWeb(
     mod: *Build.Module,
     options: ExtensionOptions,
 ) ?*Extension {
-    const sdk = emsdk.get(dep.builder, .{ .version = options.emsdk_version, .path = options.emsdk_path }) orelse return null;
+    const sdk = emsdk.get(compat.dependencyBuilder(b, dep), .{ .version = options.emsdk_version, .path = options.emsdk_path }) orelse return null;
     const emsdk_path = sdk.path;
 
     mod.pic = true;
@@ -302,14 +302,14 @@ pub const Resolver = struct {
         if (self.dep) |d| {
             return d.namedLazyPath(name);
         }
-        return self.b.named_lazy_paths.get(name).?;
+        return compat.package(self.b).named_lazy_paths.get(name).?;
     }
 
     pub fn module(self: Resolver, name: []const u8) *Build.Module {
         if (self.dep) |d| {
             return d.module(name);
         }
-        return self.b.modules.get(name).?;
+        return compat.package(self.b).modules.get(name).?;
     }
 };
 
@@ -322,13 +322,9 @@ fn getSelfDependency(b: *Build) *Build.Dependency {
     inline for (@typeInfo(deps.packages).@"struct".decl_names) |pkg_hash| {
         const pkg = @field(deps.packages, pkg_hash);
         if (@hasDecl(pkg, "build_zig") and pkg.build_zig == build) {
-            for (b.available_deps) |available| {
+            for (compat.package(b).available_deps) |available| {
                 if (std.mem.eql(u8, available[1], pkg_hash)) {
-                    var it = b.graph.dependency_cache.iterator();
-                    while (it.next()) |entry| {
-                        if (std.mem.eql(u8, entry.key_ptr.pkg_hash, pkg_hash)) return entry.value_ptr.*;
-                    }
-                    @panic("gdzig dependency not initialized. Call b.dependency(\"gdzig\", ...) before using gdzig build functions");
+                    return compat.findDependency(b, pkg_hash) orelse @panic("gdzig dependency not initialized. Call b.dependency(\"gdzig\", ...) before using gdzig build functions");
                 }
             }
         }
@@ -384,6 +380,8 @@ fn generateGdextension(b: *Build, lib_name: []const u8) []const u8 {
 const std = @import("std");
 const Build = std.Build;
 const Step = std.Build.Step;
+
+const compat = @import("compat.zig");
 
 const emsdk = @import("emsdk.zig");
 

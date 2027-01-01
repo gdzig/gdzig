@@ -904,10 +904,10 @@ test "trimLineEnding normalizes header line endings" {
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const ArrayList = std.ArrayListUnmanaged;
+const ArrayList = std.ArrayList;
 const ArenaAllocator = std.heap.ArenaAllocator;
 const StringHashMap = std.StringHashMapUnmanaged;
-const StringArrayHashMap = std.StringArrayHashMapUnmanaged;
+const StringArrayHashMap = std.array_hash_map.String;
 const Writer = std.Io.Writer;
 
 const casez = @import("casez");

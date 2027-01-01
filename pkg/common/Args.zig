@@ -7,7 +7,7 @@ bytes: []u8,
 /// argv[0].
 program: []const u8,
 /// Named arguments keyed by name, in command-line order.
-named: std.StringArrayHashMapUnmanaged(Named),
+named: std.array_hash_map.String(Named),
 /// Positional values in order. Reading this directly does not count as consuming.
 positionals: std.ArrayList([]const u8),
 /// Number of positionals consumed by positional.

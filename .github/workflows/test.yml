@@ -18,12 +18,22 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
       - name: Setup Zig
         uses: mlugg/setup-zig@v2
         with:
+          version: 0.17.1
           use-cache: false
       - name: Zig packages
         uses: ./.github/actions/zig-packages
+      - name: Check vendored GDExtension translation
+        run: |
+          # On PRs the first parent of the test merge is the base branch.
+          if [[ "$GITHUB_EVENT_NAME" != pull_request ]] || ! git diff --quiet HEAD^ HEAD -- \
+              vendor/gdextension_interface.{h,zig} tools/translate .github/workflows/test.yml; then
+            python3 tools/translate/regenerate.py --check
+          fi
 
   # Quick test for PRs - Godot compatibility target on Linux
   test-pr:

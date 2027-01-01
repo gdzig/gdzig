@@ -30,7 +30,7 @@ const Generator = struct {
                 .header = self.current_header,
             };
         }
-        const godot_versions = self.b.lazyImport(owner, "godot_versions") orelse return null;
+        const godot_versions = compat.lazyImport(self.b, owner, "godot_versions") orelse return null;
         const headers = godot_versions.headers(self.b, self.b.graph.host, .{ .version = version });
         return .{
             .api = headers.path(self.b, "extension_api.json"),
@@ -116,7 +116,7 @@ pub fn snapshotVersion(b: *Build) Version {
 
 fn readSnapshotVersion(b: *Build) !Version {
     const io = b.graph.io;
-    var file = try b.root.root_dir.handle.openFile(io, api_path, .{});
+    var file = try compat.root(b).root_dir.handle.openFile(io, api_path, .{});
     defer file.close(io);
 
     // Godot writes the header object first, so the 12 MB file needs no full parse.
@@ -207,7 +207,7 @@ pub fn setup(b: *Build, comptime owner: type, options: Options) ?Selection {
     }
 
     // Only this uncached branch can request the optional godot_versions resolver.
-    _ = b.lazyImport(owner, "godot_versions") orelse return null;
+    _ = compat.lazyImport(b, owner, "godot_versions") orelse return null;
     const version = b.fmt("{d}.{d}.{d}", .{ minimum.major, minimum.minor, minimum.patch });
     const current_records = generator.extract(owner, generator.current_version) orelse return null;
     const old_records = generator.extract(owner, version) orelse return null;
@@ -324,6 +324,8 @@ const std = @import("std");
 const Build = std.Build;
 
 const common = @import("common.zig");
+
+const compat = @import("compat.zig");
 
 const cached = @import("../pkg/bindgen/generated/compatibility.zon");
 

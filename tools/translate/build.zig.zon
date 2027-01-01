@@ -1,0 +1,8 @@
+.{
+    .name = .gdzig_translation,
+    .version = "0.0.0",
+    .fingerprint = 0xd6b121d3c3b05b39,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{ .translate_c = .{ .path = "translate_c" } },
+    .paths = .{ "build.zig", "build.zig.zon", "gdextension_interface.h" },
+}

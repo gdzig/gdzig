@@ -18,9 +18,9 @@ const Runner = struct {
     allocator: Allocator,
     io: Io,
     server: ZigServer,
-    test_mappings: std.ArrayListUnmanaged(TestMapping),
-    string_bytes: std.ArrayListUnmanaged(u8),
-    test_name_indices: std.ArrayListUnmanaged(u32),
+    test_mappings: std.ArrayList(TestMapping),
+    string_bytes: std.ArrayList(u8),
+    test_name_indices: std.ArrayList(u32),
     environ_map: *std.process.Environ.Map,
 
     fn init(allocator: Allocator, io: Io, environ_map: *std.process.Environ.Map, in: *Io.Reader, out: *Io.Writer) !Runner {
@@ -111,7 +111,7 @@ const Runner = struct {
         try self.sendCommand(&child, .query_metadata);
 
         // Read response from stdout, filtering out Godot noise
-        var godot_output: std.ArrayListUnmanaged(u8) = .empty;
+        var godot_output: std.ArrayList(u8) = .empty;
         defer godot_output.deinit(self.allocator);
 
         const response = try self.readResponse(&child, &godot_output);
@@ -178,7 +178,7 @@ const Runner = struct {
         try self.sendCommand(&child, .{ .run_test = mapping.local_index });
 
         // Read response, collecting Godot output
-        var godot_output: std.ArrayListUnmanaged(u8) = .empty;
+        var godot_output: std.ArrayList(u8) = .empty;
         defer godot_output.deinit(self.allocator);
 
         // A test skipped by the engine harness is neither failed nor passed.
@@ -238,9 +238,9 @@ const Runner = struct {
 
     /// Read lines from Godot's stdout until we get an IPC response.
     /// Non-IPC lines are collected in godot_output for error display.
-    fn readResponse(self: *Runner, child: *std.process.Child, godot_output: *std.ArrayListUnmanaged(u8)) !?protocol.Response {
+    fn readResponse(self: *Runner, child: *std.process.Child, godot_output: *std.ArrayList(u8)) !?protocol.Response {
         const stdout = child.stdout orelse return null;
-        var line_buf: std.ArrayListUnmanaged(u8) = .empty;
+        var line_buf: std.ArrayList(u8) = .empty;
         defer line_buf.deinit(self.allocator);
 
         var read_buf: [4096]u8 = undefined;
