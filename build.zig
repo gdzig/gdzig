@@ -7,6 +7,7 @@ pub fn build(b: *Build) !void {
     const optimize = b.standardOptimizeOption(.{});
     const precision = b.option([]const u8, "precision", "Floating point precision, either `float` or `double` [default: `float`]") orelse "float";
     const architecture = b.option([]const u8, "arch", "32") orelse "64";
+    const binding_docs = b.option(bindgen.Documentation, "binding-docs", "Generated API docs: brief summary (default), full text, or none to omit engine descriptions") orelse .brief;
     const godot_path = b.option([]const u8, "godot-path", "Path to a Godot executable");
     const minimum_text = b.option([]const u8, "godot_compatibility_minimum", "Stable minimum Godot version: major.minor[.patch]; uncached releases download on demand");
 
@@ -126,6 +127,7 @@ pub fn build(b: *Build) !void {
     b.step("test-singleton", "Run singleton-owner lookup tests").dependOn(&run_tests_singleton.step);
 
     const bindings = bindgen.run(b, bindgen_exe, .{
+        .documentation = binding_docs,
         .headers = headers,
         .compatibility = selection.manifest,
         .precision = precision,

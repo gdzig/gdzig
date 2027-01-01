@@ -1,6 +1,7 @@
 fn run(init: std.process.Init) !void {
-    const argv = try init.minimal.args.toSlice(init.gpa);
-    defer init.gpa.free(argv);
+    // On Windows the argument table and strings share one memory block, and the returned slice covers only the argument table.
+    // Let the process arena reclaim arguments and temporary allocations from parsing together.
+    const argv = try init.minimal.args.toSlice(init.arena.allocator());
     if (argv.len != 2) return error.MissingOutput;
     var directory = try std.Io.Dir.cwd().createDirPathOpen(init.io, argv[1], .{});
     defer directory.close(init.io);

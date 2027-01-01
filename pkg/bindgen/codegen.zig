@@ -440,8 +440,12 @@ fn writeClass(w: *CodeWriter, class: *const Context.Class, ctx: *const Context) 
     }
 
     // Signals
-    for (class.signals.values()) |*signal| {
-        try writeSignal(w, signal, class, ctx);
+    for (class.signals.values(), 0..) |*signal, i| {
+        if (i >= class.signals.count() - class.inherited_signals) {
+            try w.printLine("pub const {0s} = Base.{0s};", .{signal.struct_name});
+        } else {
+            try writeSignal(w, signal, class, ctx);
+        }
         try w.writeLine("");
     }
 
@@ -502,6 +506,11 @@ fn writeClass(w: *CodeWriter, class: *const Context.Class, ctx: *const Context) 
             }
             emitted.name = name;
             emitted.is_public = false;
+        }
+        if (inheritedOwner(class, &emitted, ctx)) |owner| {
+            try writeInheritedMethods(w, class, &emitted, owner, ctx);
+            try w.writeLine("");
+            continue;
         }
         try writeClassFunction(w, class, &emitted, ctx);
         try w.writeLine("");
@@ -683,6 +692,54 @@ fn missingShimMessage(
             "add {s} or build with -Dgodot_compatibility_minimum={d}.{d}.{d}",
         .{ function.base.?, function.name_api, group.lower.major, group.lower.minor, group.lower.patch, group.layout, group.signature.difference, group.adapter, group.upper.major, group.upper.minor, group.upper.patch },
     );
+}
+
+/// Inherited entries reuse only the public bindings of the original declaring class. Singletons depend on their own global instances, and mixin-overridden
+/// Raw methods are file-private. Legacy layouts and versioned adapters also need to keep the original dispatch path.
+fn inheritedOwner(class: *const Context.Class, function: *const Context.Function, ctx: *const Context) ?*const Context.Class {
+    const api_name = function.base orelse return null;
+    if (std.mem.eql(u8, api_name, class.name_api) or class.has_singleton or class.is_singleton or
+        function.self == .singleton or function.self == .value or !function.is_public or
+        function.mode != .final or function.skip or function.mixin_override or function.type_selected_scalar != .none or
+        function.legacy_range != null or function.dispatch_ranges.len != 0) return null;
+    const owner = ctx.classes.getPtr(api_name) orelse return null;
+    const original = owner.functions.getPtr(function.name_api) orelse return null;
+    if (original.skip or original.mixin_override or !original.is_public or original.mode != .final or
+        original.legacy_range != null or original.dispatch_ranges.len != 0 or
+        original.hash != function.hash or original.selected_hash != function.selected_hash or
+        original.is_vararg != function.is_vararg or std.meta.activeTag(original.self) != std.meta.activeTag(function.self) or
+        !std.mem.eql(u8, original.name, function.name)) return null;
+    return owner;
+}
+
+/// Look up MethodBind only once in the declaring class. Derived classes still provide the original dot-call and function-pointer types,
+/// and default arguments, temporary resource release, variadic checks, and cross-library calls are all performed at the declaration.
+fn writeInheritedMethods(w: *CodeWriter, class: *const Context.Class, function: *const Context.Function, owner: *const Context.Class, ctx: *const Context) !void {
+    try writeFunctionOptions(w, function, class, ctx);
+    const base = owner.name;
+    for (0..if (function.is_vararg) @as(usize, 2) else 1) |i| {
+        const alloc = i != 0;
+        if (ctx.config.documentation == .full) {
+            try writeDocBlock(w, function.doc);
+        } else if (ctx.config.documentation == .brief) {
+            try w.printLine("/// See {s}.{s}{s}.", .{ base, function.name, if (alloc) "Alloc" else "" });
+        }
+        const quoted = !alloc and std.zig.Token.keywords.has(function.name);
+        const prefix = if (quoted) "@\"" else "";
+        const suffix = if (alloc) "Alloc" else if (quoted) "\"" else "";
+        if (function.self == .static) {
+            try w.printLine("pub const {0s}{1s}{2s} = gdzig.class.{3s}.{0s}{1s}{2s};", .{ prefix, function.name, suffix, base });
+            continue;
+        }
+        const opt = try writeFunctionDeclaration(w, function, class, ctx, if (alloc) .inherited_alloc else .inherited);
+        try w.print("return gdzig.class.{s}.{s}{s}{s}(@ptrCast(self)", .{ base, prefix, function.name, suffix });
+        for (function.parameters.values()[0..opt]) |p| try w.print(", {s}", .{p.name});
+        if (function.is_vararg) try w.writeAll(", @\"...\"");
+        if (opt < function.parameters.count()) try w.writeAll(", opt");
+        try w.writeLine(");");
+        w.indent -= 1;
+        try w.writeLine("}");
+    }
 }
 
 fn writeClassFunction(w: *CodeWriter, class: *const Context.Class, function: *const Context.Function, ctx: *const Context) !void {
@@ -1061,6 +1118,8 @@ fn writeClassVirtualDispatch(w: *CodeWriter, class: *const Context.Class, ctx: *
         w.indent += 1;
         for (class.functions.values()) |*function| {
             if (function.mode == .final) continue;
+            // The parent table already holds inherited virtual method names, so extend only needs to merge declarations of this class.
+            if (function.base) |owner| if (!std.mem.eql(u8, owner, class.name_api)) continue;
             try w.printLine("\"{s}\",", .{function.name});
         }
         w.indent -= 1;
@@ -1094,6 +1153,7 @@ fn writeConstant(w: *CodeWriter, constant: *const Context.Constant, class: ?*con
 
 fn writeDocBlock(w: *CodeWriter, docs: ?[]const u8) !void {
     if (docs) |d| {
+        if (d.len == 0) return;
         w.comment = .doc;
         try w.writeLine(d);
         w.comment = .off;
@@ -1275,6 +1335,11 @@ fn writeFunctionOptions(w: *CodeWriter, function: *const Context.Function, class
         var name_writer: CodeWriter = .init(&name_out.writer);
         try writeOptionsName(&name_writer, function, ctx);
         try checkClassDeclarationName(cls, name_out.written());
+        if (inheritedOwner(cls, function, ctx)) |owner| {
+            // Share Options with the declaration, so callers can still write Derived.FooOptions and .{}.
+            try w.printLine("pub const {0s} = gdzig.class.{1s}.{0s};", .{ name_out.written(), owner.name });
+            return;
+        }
     }
     try w.writeAll("pub const ");
     try writeOptionsName(w, function, ctx);
@@ -1290,7 +1355,12 @@ fn writeFunctionOptions(w: *CodeWriter, function: *const Context.Function, class
             if (param.default.?.isNullable()) try w.writeAll("?");
             try writeTypeAtOptionalParameterField(w, &param.type, class, ctx);
             try w.writeAll(" = ");
-            try writeValue(w, param.default.?, ctx);
+            if (param.type == .flag) {
+                // At this point both the declaring class and the referencing class have been modeled, and options shared by derived classes use the same bit width as the ABI parameters.
+                try w.print("@bitCast(@as({s}, {s}))", .{ ctx.flagRepr(param.type.flag), param.default.?.primitive });
+            } else {
+                try writeValue(w, param.default.?, ctx);
+            }
             try w.writeLine(",");
         }
     }
@@ -1317,19 +1387,14 @@ fn writeRuntimeDefaults(w: *CodeWriter, function: *const Context.Function, opt: 
     }
 }
 
-fn writeFunctionHeader(w: *CodeWriter, function: *const Context.Function, class: ?*const Context.Class, ctx: *const Context) !void {
-    try writeFunctionOptions(w, function, class, ctx);
-    if (function.is_vararg) {
-        try w.writeLine(
-            \\/// Guarantees no allocations when calling across the FFI. Passing Transform2d, Aabb, Basis, Transform3d, or Projection is a compile error; pass a Variant instead.
-            \\///
-        );
-    }
-    try writeDocBlock(w, function.doc);
+/// Ordinary bindings and derived forwarding share signature generation, keeping parameter types, keyword escaping, and default arguments consistent.
+/// The public variadic wrapper keeps a mutable receiver, and the Alloc entry keeps the const property declared by the engine.
+const SignatureKind = enum { normal, inherited, inherited_alloc };
 
-    // Declaration
-    try w.writeAll("");
-    if (std.zig.Token.keywords.has(function.name)) {
+fn writeFunctionDeclaration(w: *CodeWriter, function: *const Context.Function, class: ?*const Context.Class, ctx: *const Context, kind: SignatureKind) !usize {
+    if (kind == .inherited_alloc) {
+        try w.print("pub fn {s}Alloc(", .{function.name});
+    } else if (std.zig.Token.keywords.has(function.name)) {
         try w.print("{s}fn @\"{s}\"(", .{ if (function.is_public) "pub " else "", function.name });
     } else {
         try w.print("{s}fn {s}(", .{ if (function.is_public) "pub " else "", function.name });
@@ -1347,7 +1412,11 @@ fn writeFunctionHeader(w: *CodeWriter, function: *const Context.Function, class:
         .constant => |api_name| {
             // Look up the converted name for the self type
             const name = if (ctx.classes.get(api_name)) |c| c.name else if (ctx.builtins.get(api_name)) |b| b.name else api_name;
-            try w.print("self: *const {0s}", .{name});
+            if (kind == .inherited and function.is_vararg) {
+                try w.print("self: *{s}", .{name});
+            } else {
+                try w.print("self: *const {s}", .{name});
+            }
             is_first = false;
         },
         .mutable => |api_name| {
@@ -1378,7 +1447,7 @@ fn writeFunctionHeader(w: *CodeWriter, function: *const Context.Function, class:
         // arguments, then marshal through metadata-selected ABI slots below.
         if (function.type_selected_scalar != .none) {
             try w.writeAll("anytype");
-        } else if (function.is_vararg and param.type.allocatesAsVariant(ctx)) {
+        } else if (kind == .normal and function.is_vararg and param.type.allocatesAsVariant(ctx)) {
             try w.writeAll("Variant");
         } else {
             try writeTypeAtParameter(w, &param.type, class, ctx);
@@ -1414,6 +1483,19 @@ fn writeFunctionHeader(w: *CodeWriter, function: *const Context.Function, class:
     }
     try w.writeLine(" {");
     w.indent += 1;
+    return opt;
+}
+
+fn writeFunctionHeader(w: *CodeWriter, function: *const Context.Function, class: ?*const Context.Class, ctx: *const Context) !void {
+    try writeFunctionOptions(w, function, class, ctx);
+    if (function.is_vararg) {
+        try w.writeLine(
+            \\/// Guarantees no allocations when calling across the FFI. Passing Transform2d, Aabb, Basis, Transform3d, or Projection is a compile error; pass a Variant instead.
+            \\///
+        );
+    }
+    try writeDocBlock(w, function.doc);
+    const opt = try writeFunctionDeclaration(w, function, class, ctx, .normal);
     try writeLegacyRangeGuard(w, function, ctx);
     if (class != null) try writeVersionDispatch(w, function, ctx);
     switch (function.type_selected_scalar) {
@@ -2518,6 +2600,77 @@ pub const testing = struct {
     }
 };
 
+test "inherited bindings point at the declaring class, reuse options, and no longer generate a pointer cache" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var ctx: Context = .{ .arena = &arena, .api = undefined, .config = undefined, .metadata = compatibility.manifest };
+    ctx.config.documentation = .brief;
+    var origin: Context.Class = .{ .name = "Node2d", .name_api = "Node2D" };
+    var function: Context.Function = .{
+        .name = "lookup",
+        .name_api = "lookup",
+        .base = "Node2D",
+        .hash = 7,
+        .self = .{ .constant = "Node2D" },
+        .return_type = .{ .int = "i64" },
+    };
+    try function.parameters.put(arena.allocator(), "id", .{ .name = "p_id", .type = .{ .int = "i64" } });
+    try function.parameters.put(arena.allocator(), "count", .{ .name = "p_count", .type = .{ .int = "i64" }, .default = .{ .primitive = "7" } });
+    try origin.functions.put(arena.allocator(), "lookup", function);
+    try ctx.classes.put(arena.allocator(), "Node2D", origin);
+    const leaf: Context.Class = .{ .name = "Leaf", .name_api = "Leaf", .base = "Middle" };
+    function.self = .{ .constant = "Leaf" };
+    const owner = inheritedOwner(&leaf, &function, &ctx) orelse return error.MissingParent;
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+    var w: CodeWriter = .init(&out.writer);
+    try writeInheritedMethods(&w, &leaf, &function, owner, &ctx);
+    const text = out.written();
+    try std.testing.expect(std.mem.indexOf(u8, text, "pub const LookupOptions = gdzig.class.Node2d.LookupOptions;") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "pub fn lookup(self: *const Leaf, p_id: i64, opt: LookupOptions) i64") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "return gdzig.class.Node2d.lookup(@ptrCast(self), p_id, opt);") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "lookup_ptr") == null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "classdbGetMethodBind") == null);
+    try std.testing.expectEqual(@as(usize, 0), w.indent);
+
+    // Do not replace a binding with forwarding when the names match but the layout or calling convention differs.
+    try std.testing.expect(inheritedOwner(&origin, &function, &ctx) == null);
+    var singleton = leaf;
+    singleton.has_singleton = true;
+    try std.testing.expect(inheritedOwner(&singleton, &function, &ctx) == null);
+    function.selected_hash = 11;
+    try std.testing.expect(inheritedOwner(&leaf, &function, &ctx) == null);
+    function.selected_hash = null;
+    function.mixin_override = true;
+    try std.testing.expect(inheritedOwner(&leaf, &function, &ctx) == null);
+    function.mixin_override = false;
+    function.self = .{ .mutable = "Leaf" };
+    try std.testing.expect(inheritedOwner(&leaf, &function, &ctx) == null);
+}
+
+test "static methods and keyword-named variadic inheritance keep both call entry points" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var ctx: Context = .{ .arena = &arena, .api = undefined, .config = undefined, .metadata = compatibility.manifest };
+    ctx.config.documentation = .none;
+    const owner: Context.Class = .{ .name = "Root", .name_api = "Root" };
+    const leaf: Context.Class = .{ .name = "Leaf", .name_api = "Leaf" };
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+    var w: CodeWriter = .init(&out.writer);
+    var function: Context.Function = .{ .name = "error", .name_api = "error", .hash = 2, .base = "Root", .is_vararg = true };
+    try writeInheritedMethods(&w, &leaf, &function, &owner, &ctx);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "pub const @\"error\" = gdzig.class.Root.@\"error\";") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "pub const errorAlloc = gdzig.class.Root.errorAlloc;") != null);
+    out.clearRetainingCapacity();
+    function.self = .{ .constant = "Leaf" };
+    try writeInheritedMethods(&w, &leaf, &function, &owner, &ctx);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "pub fn @\"error\"(self: *Leaf, @\"...\": anytype)") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "pub fn errorAlloc(self: *const Leaf, @\"...\": anytype)") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "Root.errorAlloc(@ptrCast(self), @\"...\");") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "///") == null);
+}
+
 test "class bind primary then compatibility order, including Alloc and no metadata" {
     var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer out.deinit();
@@ -3029,7 +3182,10 @@ test "real header dispatch gate lines match goldens" {
         defer std.testing.allocator.free(bytes);
         const actual = try testing.extractDispatchGateLines(std.testing.allocator, bytes);
         defer std.testing.allocator.free(actual);
-        try std.testing.expectEqualStrings(case.expected, actual);
+        // @embedFile keeps the workspace line endings. Normalize only CRLF in the sample,
+        // and the generated result must still match byte for byte, including trailing spaces and the final newline.
+        const expected = try std.mem.replaceOwned(u8, arena.allocator(), case.expected, "\r\n", "\n");
+        try std.testing.expectEqualStrings(expected, actual);
     }
 }
 

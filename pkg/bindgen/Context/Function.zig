@@ -537,10 +537,8 @@ pub const Parameter = struct {
                 .primitive = try std.fmt.allocPrint(allocator, "@enumFromInt({s})", .{default}),
             };
         } else if (self.type == .flag) {
-            const repr = ctx.flagRepr(self.type.flag);
-            self.default = .{
-                .primitive = try std.fmt.allocPrint(allocator, "@bitCast(@as({s}, {s}))", .{ repr, default }),
-            };
+            // The class's own flags have not been added to the global class table yet. Keep the numeric value first, and resolve the bit width when Options is emitted.
+            self.default = .{ .primitive = try allocator.dupe(u8, default) };
         } else {
             self.default = try .parse(allocator, default, ctx);
         }
