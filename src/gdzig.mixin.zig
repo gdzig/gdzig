@@ -24,6 +24,16 @@ pub const global = @import("global.zig");
 pub const math = @import("math.zig");
 pub const random = @import("random.zig");
 pub const extension = @import("extension.zig");
+pub const owned = @import("owned.zig");
+pub const Owned = owned.Owned;
+pub const AutoDeinit = owned.AutoDeinit;
+pub const own = owned.own;
+pub const ownCopy = owned.ownCopy;
+pub const Ref = owned.Ref;
+pub const adoptRef = owned.adoptRef;
+pub const Scope = owned.Scope;
+pub const FixedScope = owned.FixedScope;
+pub const StackScope = owned.StackScope;
 pub const ptrcall = @import("class/ptrcall.zig");
 pub const testing = @import("testing.zig");
 
