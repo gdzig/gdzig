@@ -280,8 +280,9 @@ const Runner = struct {
 
         try env_map.put("GDZIG_TEST_MODE", "1");
 
+        const args = [_][]const u8{ options.godot_exe, "--headless", "--path", folder, "--quit-after", "60" };
         return std.process.spawn(self.io, .{
-            .argv = &.{ options.godot_exe, "--headless", "--path", folder, "--quit-after", "60" },
+            .argv = if (options.editor) &(args ++ .{"--editor"}) else &args,
             .environ_map = &env_map,
             .stdin = .pipe,
             .stdout = .pipe,

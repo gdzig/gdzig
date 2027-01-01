@@ -85,6 +85,22 @@ pub fn build(b: *Build) !void {
         .casez = casez.module("casez"),
     });
 
+    // The extractor always runs on the build host, so cross compilation does not pull the parser into the extension.
+    const docs_module = b.createModule(.{
+        .root_source_file = b.path("pkg/editor_docs.zig"),
+        .target = b.graph.host,
+        .optimize = .debug,
+        .imports = &.{
+            .{ .name = "casez", .module = casez.module("casez") },
+            .{ .name = "common", .module = common.build(b, .{ .target = b.graph.host, .casez = casez.module("casez") }) },
+        },
+    });
+    const docs_tool = b.addExecutable(.{ .name = "gdzig-editor-docs", .root_module = docs_module });
+    b.addNamedLazyPath("editor_docs_tool", docs_tool.getEmittedBin());
+    const docs_tests = b.addRunArtifact(b.addTest(.{ .root_module = docs_module }));
+    test_step.dependOn(&docs_tests.step);
+    b.step("test-editor-docs-xml", "Test editor XML documentation generation").dependOn(&docs_tests.step);
+
     //
     // Bindgen
     //
@@ -266,6 +282,25 @@ pub fn build(b: *Build) !void {
                 test_mod.addImport("fixture_options", fixture_options.createModule());
             }
 
+            if (std.mem.eql(u8, entry.name, "editor_docs")) {
+                const xml = api.addEditorDocsImpl(b, .{ .b = b, .dep = null }, .{
+                    .source = b.path("test/editor_docs/root.zig"),
+                    .class_name = "DocumentedNode",
+                    .inherits = "Node",
+                });
+                test_mod.addAnonymousImport("class.xml", .{ .root_source_file = xml });
+                // The same test also runs during real editor initialization, covering the successful load path.
+                const editor_run = api.addTestImpl(b, .{ .b = b, .dep = null }, .{
+                    .name = "editor_docs_tools",
+                    .initialization_level = .editor,
+                    .root_module = test_mod,
+                    .target = target,
+                    .optimize = optimize,
+                });
+                test_step.dependOn(&editor_run.step);
+                b.step("test-editor_docs_tools", "Load class documentation in a headless editor").dependOn(&editor_run.step);
+            }
+
             const run_test = api.addTestImpl(b, .{ .b = b, .dep = null }, .{
                 .name = b.dupe(entry.name),
                 .startup = if (std.mem.eql(u8, entry.name, "compat")) .deferred else .initialization,
@@ -321,6 +356,8 @@ const builtin = @import("builtin");
 
 const api = @import("build/api.zig");
 pub const addExtension = api.addExtension;
+pub const addEditorDocs = api.addEditorDocs;
+pub const EditorDocsOptions = api.EditorDocsOptions;
 pub const addTest = api.addTest;
 pub const Extension = api.Extension;
 pub const ExtensionOptions = api.ExtensionOptions;

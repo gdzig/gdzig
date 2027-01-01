@@ -6,6 +6,28 @@ pub const InitializationLevel = enum {
     editor,
 };
 
+/// Each input generates XML for one class. When zig_name is omitted, the ClassDB name is used.
+/// An empty string reads members of the file-level struct directly.
+pub const EditorDocsOptions = struct {
+    source: Build.LazyPath,
+    class_name: []const u8,
+    zig_name: ?[]const u8 = null,
+    inherits: []const u8 = "Object",
+};
+
+/// Pass the returned path to the module's addAnonymousImport, then embed it in the extension with @embedFile.
+pub fn addEditorDocs(b: *Build, options: EditorDocsOptions) Build.LazyPath {
+    return addEditorDocsImpl(b, .{ .b = b, .dep = getSelfDependency(b) }, options);
+}
+
+pub fn addEditorDocsImpl(b: *Build, resolver: Resolver, options: EditorDocsOptions) Build.LazyPath {
+    const run = Step.Run.create(b, b.fmt("Generate editor docs for {s}", .{options.class_name}));
+    run.addFileArg(resolver.namedLazyPath("editor_docs_tool"));
+    run.addFileArg(options.source);
+    run.addArgs(&.{ options.class_name, options.zig_name orelse options.class_name, options.inherits });
+    return run.addOutputFileArg("class.xml");
+}
+
 /// Options for creating a GDExtension.
 pub const ExtensionOptions = struct {
     /// The name of the extension (used for output filename).
@@ -255,6 +277,8 @@ pub fn addTestImpl(b: *Build, resolver: Resolver, options: TestOptions) *Step.Ru
     install_project.step.dependOn(&install_ext.step);
 
     const runner_options = b.addOptions();
+    // Only an editor process enters the extension's editor initialization level.
+    runner_options.addOption(bool, "editor", options.initialization_level == .editor);
     runner_options.addOption([]const []const u8, "test_folders", &.{
         b.fmt("zig-out/{s}", .{install_subdir}),
     });
