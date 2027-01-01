@@ -92,6 +92,7 @@ pub fn init(params: InitParams) InitError!void {
     const probe = DispatchTable.probeVersion(params.get_proc_address);
     try applyVersion(probe.version);
     raw = .create(params.get_proc_address, params.library, probe);
+    extension.virtual_error.installPrintErrorWithMessage(raw.printErrorWithMessage);
 }
 
 pub const CallError = error{

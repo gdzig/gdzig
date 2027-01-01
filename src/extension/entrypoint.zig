@@ -51,6 +51,9 @@ fn exit(_: ?*anyopaque, level: gdzig.c.GDExtensionInitializationLevel) callconv(
     registry.exit(@fromBackingInt(@intCast(level)));
     if (level == @backingInt(options.minimum_initialization_level)) {
         if (@hasDecl(extension, "unregister")) extension.unregister(&registry);
+        if (@hasDecl(gdzig.extension, "virtual_error")) {
+            gdzig.extension.virtual_error.installPrintErrorWithMessage(null);
+        }
         registry.deinit();
     }
 }
