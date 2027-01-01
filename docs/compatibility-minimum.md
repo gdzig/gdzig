@@ -37,18 +37,23 @@ alongside the other required named options.
 
 ## Version and binding behavior
 
-`gdzig.api_version` points to the API layout targeted by the bindings. With a
-minimum, its target is a constant equal to that floor, so version gates fold at
-compile time. Without the option, its target is populated with the running engine
-version at startup. Member access works through the pointer, such as
-`gdzig.api_version.major` or `gdzig.api_version.range(...)`. Use
-`gdzig.api_version.*` when copying the version value.
+`gdzig.api_version` is a read-only pointer to `gdzig.engine_version`. Both
+report the actual engine after initialization, even when it is newer than the
+vendored snapshot. Read fields with `gdzig.api_version.major` or copy the value
+with `gdzig.api_version.*`. Do not assign through the pointer.
 
-`gdzig.engine_version` is always populated with the actual running engine version
-at initialization. In a minimum build, `api_version` can be older than
-`engine_version`. Use the API version for binding layout and feature gates, and
-the engine version when reporting the runtime's identity. There is no deprecated
-`gdzig.version` alias.
+For feature checks, replace `gdzig.api_version.gte(.@"4.7")` with
+`gdzig.apiAvailability(.@"4.7") != .unavailable` to keep compile-time folding.
+The argument must be known at compile time. The result is an `ApiAvailability`:
+
+- `.guaranteed`: the build minimum covers the requirement. Zig resolves this at compile time.
+- `.available`: the running engine meets a requirement not guaranteed by the build.
+- `.unavailable`: the running engine is too old.
+
+With a 4.6 minimum, checking 4.6 always gives `.guaranteed`. Checking 4.7 gives
+`.unavailable` on 4.6.3 and `.available` on 4.7.2. Without a minimum, only the
+last two outcomes are possible. Direct comparisons of `api_version` still work
+at runtime, not in a `comptime` block.
 
 ```zig
 const actual = gdzig.engine_version;
@@ -65,15 +70,12 @@ at least the first measured release that provides it. The generated comparison i
 a full version check, including the patch component, so a future patch release
 can add an interface without widening an earlier gate.
 
-In a build with a compatibility minimum, the floor is known at compile time, so
-the interface gates fold away. An optional interface absent at the floor becomes
-a null field with no `getProcAddress` call. An optional interface present at the
-floor is requested unconditionally. The runtime `get_godot_version` probe remains
-only for the startup floor check and `gdzig.engine_version`. A 4.6 floor build
-therefore emits no lookups for the three 4.7-only interfaces, while a 4.7 floor
-build loads them. The entrypoint probes the version and rejects an older engine
-before resolving any dispatch entry, so a 4.7 floor build on 4.6.3 reports the
-floor diagnostic without requesting 4.7 interfaces.
+Interfaces guaranteed by a minimum load unconditionally. For every other
+optional interface, gdzig reuses the startup probe. With a 4.6 minimum on
+Godot 4.6.3 it skips all three 4.7 interfaces and uses `registerClass4`. The
+same binary on 4.7 or newer loads them and uses `registerClass6`, so custom
+resources start with one reference. A 4.7 minimum on 4.6.3 rejects the engine
+before resolving any dispatch entry.
 
 Because the measured window starts at the oldest cached target, an optional
 interface that exists in the current header and in the oldest target is gated at
@@ -89,7 +91,8 @@ header. A tag that contradicts the measured interval fails the build with
 `InterfaceAvailabilityDisagreement`, and a missing or malformed tag fails with
 `InvalidInterfaceSinceTag`.
 
-Generated class and builtin methods use one selected binding, with no compatibility
+Unlike feature checks, generated class and builtin methods in minimum builds
+still use one binding selected for the floor, with no compatibility
 probe loop. ABI-compatible legacy hashes come from the measured target's table.
 Methods with no override retain the current API hash, including APIs that did
 not exist in the older engine. The option does not filter the API or fabricate

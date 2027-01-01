@@ -73,12 +73,25 @@ fn reset(actual: gdzig.Version) void {
 
 fn expectVersion(actual: gdzig.Version) !void {
     try std.testing.expect(actual.eql(gdzig.engine_version));
-    const effective = minimum orelse actual;
-    try std.testing.expect(effective.eql(gdzig.api_version.*));
+    try std.testing.expect(actual.eql(gdzig.api_version.*));
+
+    const patch: gdzig.Version = .{ .major = 4, .minor = 7, .patch = 2 };
+    inline for (.{ patch, snapshot }) |required| {
+        const expected: gdzig.ApiAvailability = if (minimum != null and minimum.?.gte(required))
+            .guaranteed
+        else if (actual.gte(required))
+            .available
+        else
+            .unavailable;
+        try std.testing.expectEqual(expected, gdzig.apiAvailability(required));
+    }
 }
 
 test "real normal entrypoint queries once and rejects before registration" {
     const cases = [_]gdzig.Version{
+        .{ .major = 4, .minor = 7, .patch = 1 },
+        .{ .major = 4, .minor = 7, .patch = 2 },
+        .{ .major = snapshot.major, .minor = snapshot.minor + 1, .patch = 0 },
         minimum orelse .@"4.6",
         snapshot,
         .{ .major = 4, .minor = 5, .patch = 0 },
@@ -89,6 +102,7 @@ test "real normal entrypoint queries once and rejects before registration" {
         // SAFETY: Accepted initialization writes this storage. Rejection leaves
         // it untouched, and this test never reads it in either case.
         var initialization: gdzig.c.GDExtensionInitialization = undefined;
+
         const result = gdextension_entry(&state.proc, &library, &initialization);
         const rejected = if (minimum) |floor| actual.lt(floor) else false;
         try std.testing.expectEqual(@as(usize, 1), state.interface_lookups);
@@ -96,6 +110,7 @@ test "real normal entrypoint queries once and rejects before registration" {
         try std.testing.expectEqual(@as(usize, if (rejected) 0 else 1), state.dispatch_initializations);
         try std.testing.expect(actual.eql(gdzig.engine_version));
         try std.testing.expectEqual(@as(usize, if (rejected) 1 else 0), rejection_logs);
+
         try std.testing.expectEqual(@as(usize, if (rejected) 0 else 1), state.registrations);
         try std.testing.expectEqual(@as(gdzig.c.GDExtensionBool, if (rejected) 0 else 1), result);
         if (!rejected) try expectVersion(actual);

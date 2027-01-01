@@ -37,20 +37,28 @@ const godot_compatibility_minimum: ?Version = if (@import("build_options").godot
 else
     null;
 
-// A const in minimum builds and a var set at startup otherwise.
-const ApiVersion = if (godot_compatibility_minimum) |floor| struct {
-    const value: Version = floor;
-} else struct {
-    var value: Version = undefined;
+/// Whether the build minimum or the running engine satisfies an API requirement.
+pub const ApiAvailability = enum {
+    /// Every engine accepted by this build meets the requirement.
+    guaranteed,
+    /// The running engine meets the requirement, but the build does not require it.
+    available,
+    /// The running engine is too old.
+    unavailable,
 };
 
-/// API layout targeted by these bindings. Points at the compile-time floor in
-/// minimum builds, and at the running engine's version otherwise. It can be
-/// older than `engine_version` when a minimum is selected.
-pub const api_version = &ApiVersion.value;
+/// Requirements guaranteed by the build minimum need no runtime version read.
+pub inline fn apiAvailability(comptime required: Version) ApiAvailability {
+    if (godot_compatibility_minimum) |floor| {
+        if (comptime floor.gte(required)) return .guaranteed;
+    }
+    return if (api_version.gte(required)) .available else .unavailable;
+}
+
+/// API available on the running engine. Use `apiAvailability` for foldable feature checks.
+pub const api_version: *const Version = &engine_version;
 
 /// Actual running engine version, populated during initialization in every build.
-/// This can be newer than `api_version` when a compatibility minimum is selected.
 pub var engine_version: Version = undefined;
 
 pub const InitParams = struct {
@@ -77,7 +85,6 @@ pub fn applyVersion(actual: Version) InitError!void {
         });
         return error.IncompatibleVersion;
     }
-    if (comptime godot_compatibility_minimum == null) api_version.* = actual;
 }
 
 /// Probe the running version, apply the floor, then create dispatch.
@@ -183,12 +190,9 @@ test "interface requests follow the build floor and running engine version" {
         "classdb_register_extension_class6",
         "variant_get_type_by_name",
     };
-    const late_at_floor: ?bool = if (godot_compatibility_minimum) |floor|
-        floor.gte(.{ .major = 4, .minor = 7, .patch = 0 })
-    else
-        null;
-    const older_has_late = late_at_floor orelse false;
-    const newer_has_late = late_at_floor orelse true;
+
+    // Direct DispatchTable.init bypasses the entrypoint's rejection check.
+    const older_has_late = if (godot_compatibility_minimum) |floor| floor.gte(.@"4.7") else false;
     const check_request_counts = if (godot_compatibility_minimum) |floor|
         floor.gte(.{ .major = 4, .minor = 6, .patch = 0 })
     else
@@ -210,12 +214,13 @@ test "interface requests follow the build floor and running engine version" {
     dispatch_testing.FakeEngine.reset(.{ .major = 4, .minor = 7, .patch = 2 });
     const newer = DispatchTable.init(&dispatch_testing.FakeEngine.getProcAddress, library);
     if (check_request_counts) {
-        try std.testing.expectEqual(@as(usize, if (newer_has_late) 179 else 176), dispatch_testing.FakeEngine.count);
+        try std.testing.expectEqual(@as(usize, 179), dispatch_testing.FakeEngine.count);
     }
+
     for (late_interfaces) |name| {
-        try std.testing.expectEqual(newer_has_late, dispatch_testing.FakeEngine.requests.contains(name));
+        try std.testing.expect(dispatch_testing.FakeEngine.requests.contains(name));
     }
-    try std.testing.expectEqual(newer_has_late, newer.classdbConstructObject3 != null);
-    try std.testing.expectEqual(newer_has_late, newer.classdbRegisterExtensionClass6 != null);
-    try std.testing.expectEqual(newer_has_late, newer.variantGetTypeByName != null);
+    try std.testing.expect(newer.classdbConstructObject3 != null);
+    try std.testing.expect(newer.classdbRegisterExtensionClass6 != null);
+    try std.testing.expect(newer.variantGetTypeByName != null);
 }
