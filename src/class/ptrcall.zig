@@ -23,17 +23,26 @@
 //! `pkg/bindgen/codegen.zig` is the emission side, deciding which generated
 //! call sites need a widened slot in the first place.
 
+/// Godot may store a null pointer in a ptrcall argument slot, for example when
+/// GDScript passes a declared but empty typed object. The slot array element type
+/// is a non-optional pointer, so index it only after viewing the array as optional
+/// pointers. Otherwise loading the null element is itself an invalid pointer.
+pub inline fn argSlot(args: anytype, index: usize) ?*const anyopaque {
+    const slots: [*]const ?*const anyopaque = @ptrCast(args);
+    return slots[index];
+}
+
 /// Reads a single ptrcall argument slot as `T`, applying the width conventions described
 /// above. `raw_p_arg` accepts both the optional `GDExtensionConstTypePtr` the engine hands us
 /// directly and the already-unwrapped `*const anyopaque` that higher-level callers may have
 /// narrowed it to.
-pub fn readArg(comptime T: type, raw_p_arg: ?*const anyopaque) T {
+pub inline fn readArg(comptime T: type, raw_p_arg: ?*const anyopaque) T {
     const p_arg: *const anyopaque = @ptrCast(raw_p_arg);
     return switch (@typeInfo(T)) {
         .bool => @as(*const u8, @ptrCast(p_arg)).* != 0,
         .int => @intCast(readIntSlot(T, p_arg)),
         .float => @floatCast(@as(*const f64, @ptrCast(@alignCast(p_arg))).*),
-        .@"enum" => |info| @fromBackingInt(@intCast(@as(info.tag_type, @intCast(readIntSlot(info.tag_type, p_arg))))),
+        .@"enum" => |info| @fromBackingInt(@as(info.tag_type, @intCast(readIntSlot(info.tag_type, p_arg)))),
         .@"struct" => |info| blk: {
             if (info.layout != compat.bit_layout) break :blk @as(*const T, @ptrCast(@alignCast(p_arg))).*;
             const Backing = info.backing_integer.?;
@@ -48,7 +57,7 @@ pub fn readArg(comptime T: type, raw_p_arg: ?*const anyopaque) T {
 /// in the high bytes. `raw_p_ret` accepts both the optional `GDExtensionTypePtr` the engine
 /// hands us directly and the already-unwrapped `*anyopaque` that higher-level callers may have
 /// narrowed it to.
-pub fn writeReturn(comptime T: type, raw_p_ret: ?*anyopaque, value: T) void {
+pub inline fn writeReturn(comptime T: type, raw_p_ret: ?*anyopaque, value: T) void {
     const p_ret: *anyopaque = @ptrCast(raw_p_ret);
     switch (@typeInfo(T)) {
         .bool => @as(*u8, @ptrCast(p_ret)).* = @intFromBool(value),
@@ -67,23 +76,18 @@ pub fn writeReturn(comptime T: type, raw_p_ret: ?*anyopaque, value: T) void {
     }
 }
 
-fn readIntSlot(comptime Int: type, p_arg: *const anyopaque) i128 {
+fn IntSlot(comptime Int: type) type {
     const info = @typeInfo(Int).int;
-    if (comptime info.bits > 64) @compileError("ptrcall does not support integers wider than 64 bits");
-    if (comptime slot.isU64Like(Int)) {
-        return @as(*const u64, @ptrCast(@alignCast(p_arg))).*;
-    }
-    return @as(*const i64, @ptrCast(@alignCast(p_arg))).*;
+    if (info.bits > 64) @compileError("ptrcall does not support integers wider than 64 bits");
+    return if (slot.isU64Like(Int)) u64 else i64;
 }
 
-fn writeIntSlot(comptime Int: type, p_ret: *anyopaque, value: anytype) void {
-    const info = @typeInfo(Int).int;
-    if (comptime info.bits > 64) @compileError("ptrcall does not support integers wider than 64 bits");
-    if (comptime slot.isU64Like(Int)) {
-        @as(*u64, @ptrCast(@alignCast(p_ret))).* = @intCast(value);
-    } else {
-        @as(*i64, @ptrCast(@alignCast(p_ret))).* = @intCast(value);
-    }
+inline fn readIntSlot(comptime Int: type, p_arg: *const anyopaque) IntSlot(Int) {
+    return @as(*const IntSlot(Int), @ptrCast(@alignCast(p_arg))).*;
+}
+
+inline fn writeIntSlot(comptime Int: type, p_ret: *anyopaque, value: anytype) void {
+    @as(*IntSlot(Int), @ptrCast(@alignCast(p_ret))).* = @intCast(value);
 }
 
 const std = @import("std");
