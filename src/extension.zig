@@ -23,3 +23,5 @@ pub const PropertyListInstanceBinding = class.PropertyListInstanceBinding;
 pub const className = class.className;
 
 pub const Registry = @import("extension/Registry.zig");
+
+pub const thread_log = @import("extension/thread_log.zig");
