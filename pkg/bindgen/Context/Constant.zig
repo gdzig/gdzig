@@ -126,7 +126,7 @@ fn buildTupleFromArray(array: anytype, comptime len: usize) BuildTupleFromArray(
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const ArrayList = std.ArrayListUnmanaged;
+const ArrayList = std.ArrayList;
 const Ast = std.zig.Ast;
 const NodeIndex = Ast.Node.Index;
 const Writer = std.Io.Writer;

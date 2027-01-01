@@ -1,5 +1,8 @@
 # HEAD
 
+- **Zig compatibility**: Zig 0.17.1 remains supported. Builds also track Zig master on a best-effort basis. The example uses `b.getInstallStep()` rather than `b.default_step` so it works on both.
+- **Vendored GDExtension bindings**: Normal builds no longer need translate-c or Codeberg. Godot declarations in `gdzig.c` keep their names. Incidental C system typedefs, target macros and translator helpers are no longer exported. Use Zig types such as `usize` for `size_t` and `isize` for `ptrdiff_t`, `@import("builtin").target` for target information, or your own C bindings for platform APIs. See `vendor/README.md` for regeneration.
+
 - **Godot 4.8**: Bindings now come from the Godot 4.8 API, with 33 new classes and about 180 new methods on existing classes. Extensions still run on Godot 4.6 and 4.7, where the new classes and methods are not available. Native CI runs the full suite on 4.6.3, 4.7.2 and 4.8. What to change in your code:
   - `Image.compress` and `Image.compressFromChannels` take `.profile` instead of `.astc_format`. They did not compile before this release. On Godot 4.6 and 4.7, `.compress_profile_max_compression` gives 8x8 blocks and every other profile gives 4x4.
   - **Breaking**: `DisplayServer.getDisplayCutouts`, `DisplayServer.getDisplaySafeArea`, `Skeleton3d.resetBonePose` and `Skeleton3d.resetBonePoses` have a new optional argument. Add `.{}` to existing calls. Godot 4.6 and 4.7 ignore the new argument.

@@ -18,7 +18,7 @@ pub fn get(b: *Build, options: Options) ?Emsdk {
     };
 
     const name = b.fmt("gdzig-emsdk-activate-{s}", .{options.version});
-    if (b.top_level_steps.get(name)) |tls| {
+    if (compat.package(b).top_level_steps.get(name)) |tls| {
         return .{
             .path = emsdk_path,
             .sysroot_include = emsdk_path.path(b, sysroot_include_subpath),
@@ -49,5 +49,7 @@ const sysroot_include_subpath = "upstream/emscripten/cache/sysroot/include";
 
 const std = @import("std");
 const Build = std.Build;
+
+const compat = @import("compat.zig");
 
 const paths = @import("paths.zig");

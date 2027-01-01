@@ -286,8 +286,8 @@ pub fn hasCollision(self: *const Class, name: []const u8) bool {
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const StringArrayHashMap = std.StringArrayHashMapUnmanaged;
-const ArrayList = std.ArrayListUnmanaged;
+const StringArrayHashMap = std.array_hash_map.String;
+const ArrayList = std.ArrayList;
 
 const casez = @import("casez");
 

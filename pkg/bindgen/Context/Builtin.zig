@@ -60,7 +60,8 @@ pub fn fromApi(allocator: Allocator, api: GodotApi.Builtin, ctx: *const Context)
         const Ctx = struct {
             fields: []Field,
             pub fn lessThan(c: @This(), a_index: usize, b_index: usize) bool {
-                return c.fields[a_index].offset orelse std.math.maxInt(usize) < c.fields[b_index].offset orelse std.math.maxInt(usize);
+                return (c.fields[a_index].offset orelse std.math.maxInt(usize)) <
+                    (c.fields[b_index].offset orelse std.math.maxInt(usize));
             }
         };
         self.fields.sort(Ctx{ .fields = self.fields.values() });
@@ -204,10 +205,10 @@ pub fn deinit(self: *Builtin, allocator: Allocator) void {
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const ArrayList = std.ArrayListUnmanaged;
+const ArrayList = std.ArrayList;
 const Io = std.Io;
 const Dir = Io.Dir;
-const StringArrayHashMap = std.StringArrayHashMapUnmanaged;
+const StringArrayHashMap = std.array_hash_map.String;
 
 const casez = @import("casez");
 

@@ -4,11 +4,7 @@ const NarrowEnum = enum(i32) {
     neg = -1,
 };
 
-const NarrowFlags = packed struct(u32) {
-    a: bool = false,
-    b: bool = false,
-    _pad: u30 = 0,
-};
+const NarrowFlags = @import("zig_compat").TestFlags(u32, &.{ "a", "b", "_pad" });
 
 test "basic construction - nil" {
     const nil = Variant.nil;

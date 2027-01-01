@@ -42,7 +42,7 @@ pub fn build(b: *Build) !void {
 
     // Install
     const install = b.addInstallFileWithDir(extension.output, .{ .custom = "../project/lib" }, extension.filename);
-    b.default_step.dependOn(&install.step);
+    b.getInstallStep().dependOn(&install.step);
 
     // Run
     const run = Build.Step.Run.create(b, "run godot");

@@ -1186,7 +1186,7 @@ fn writeEnum(w: *CodeWriter, @"enum": *const Context.Enum, ctx: *const Context) 
     // value are emitted as alias constants instead. Zig requires all
     // container fields before any decls, so alias entries are buffered
     // during this single pass over values and flushed as decls afterward.
-    var seen: std.AutoArrayHashMapUnmanaged(i64, []const u8) = .empty;
+    var seen: std.array_hash_map.Auto(i64, []const u8) = .empty;
     defer seen.deinit(ctx.rawAllocator());
 
     const Alias = struct {
@@ -1194,7 +1194,7 @@ fn writeEnum(w: *CodeWriter, @"enum": *const Context.Enum, ctx: *const Context) 
         name: []const u8,
         first_name: []const u8,
     };
-    var aliases: std.ArrayListUnmanaged(Alias) = .empty;
+    var aliases: std.ArrayList(Alias) = .empty;
     defer aliases.deinit(ctx.rawAllocator());
 
     for (@"enum".values.values()) |value| {
@@ -1230,8 +1230,8 @@ fn writeField(w: *CodeWriter, field: *const Context.Field, class: ?*const Contex
 
 fn writeFlag(w: *CodeWriter, flag: *const Context.Flag, ctx: *const Context) !void {
     try writeDocBlock(w, flag.doc);
-    try w.printLine("pub const {s} = packed struct({s}) {{", .{
-        flag.name, flag.representation.name(),
+    try w.printLine("pub const {s} = {s} struct({s}) {{", .{
+        flag.name, @tagName(@import("zig_compat").bit_layout), flag.representation.name(),
     });
     w.indent += 1;
     for (flag.fields.values()) |field| {

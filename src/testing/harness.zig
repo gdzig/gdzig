@@ -85,7 +85,7 @@ fn runImpl() !void {
     var stdin = stdin_file.readerStreaming(io, &stdin_buf);
     var stdout = stdout_file.writerStreaming(io, &stdout_buf);
 
-    var line_buf: std.ArrayListUnmanaged(u8) = .empty;
+    var line_buf: std.ArrayList(u8) = .empty;
     defer line_buf.deinit(allocator);
 
     // Message loop - read commands from stdin, write responses to stdout

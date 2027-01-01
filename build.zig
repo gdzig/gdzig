@@ -71,7 +71,6 @@ pub fn build(b: *Build) !void {
     //
 
     const gdextension_mod = gdextension.build(b, .{
-        .headers = headers,
         .target = target,
         .optimize = optimize,
     });
@@ -243,9 +242,10 @@ pub fn build(b: *Build) !void {
         test_step.dependOn(&run_tests_extension_entrypoint.step);
         test_step.dependOn(&run_tests_harness_entrypoint.step);
 
-        var tests_dir = try b.root.root_dir.handle.openDir(b.graph.io, "test", .{ .iterate = true });
+        var tests_dir = try compat.root(b).root_dir.handle.openDir(b.graph.io, "test", .{ .iterate = true });
         defer tests_dir.close(b.graph.io);
 
+        const zig_compat = b.createModule(.{ .root_source_file = b.path("src/compat.zig") });
         var iter = tests_dir.iterate();
         while (iter.next(b.graph.io) catch null) |entry| {
             if (entry.kind != .directory) continue;
@@ -256,6 +256,7 @@ pub fn build(b: *Build) !void {
                 .optimize = optimize,
                 .imports = &.{
                     .{ .name = "gdzig", .module = gdzig_mod },
+                    .{ .name = "zig_compat", .module = zig_compat },
                 },
             });
 
@@ -329,6 +330,8 @@ pub const InitializationLevel = api.InitializationLevel;
 const bindgen = @import("build/bindgen.zig");
 
 const common = @import("build/common.zig");
+
+const compat = @import("build/compat.zig");
 
 const compat_metadata = @import("build/compat_metadata.zig");
 

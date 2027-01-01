@@ -97,7 +97,7 @@ pub const Value = struct {
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const StringArrayHashMap = std.StringArrayHashMapUnmanaged;
+const StringArrayHashMap = std.array_hash_map.String;
 
 const casez = @import("casez");
 
