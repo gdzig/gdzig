@@ -452,11 +452,11 @@ const PosixAarch64Backend = struct {
     }
 
     fn trampoline() callconv(.naked) void {
+        // On entry via `ret` from `switchContext`, `x19` holds `*Bootstrap`
+        // and `x20` holds `&runBootstrap`, with `sp` 16-byte aligned.
         asm volatile (
             \\ mov x0, x19
-            \\ b %[run:P]
-            :
-            : [run] "X" (&runBootstrap),
+            \\ br x20
         );
     }
 
@@ -507,6 +507,7 @@ const PosixAarch64Backend = struct {
         const words: [*]usize = @ptrFromInt(sp);
         @memset(words[0..20], 0);
         words[0] = @intFromPtr(bootstrap); // x19
+        words[1] = @intFromPtr(&runBootstrap); // x20
         words[11] = @intFromPtr(&trampoline); // x30 (lr)
         return .{
             .ctx = .{ .sp = sp },
