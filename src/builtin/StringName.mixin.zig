@@ -19,25 +19,39 @@ pub inline fn fromLatin1(str: [:0]const u8, is_static: bool) StringName {
 
 /// Creates a StringName from a comptime Latin-1 encoded C string.
 ///
-/// The string is treated as static and the result is cached per unique string.
-pub fn fromComptimeLatin1(comptime str: [:0]const u8) StringName {
+/// The string is treated as static and the result is cached per unique string
+/// in a single atomic word so hot-path hits require only one acquire load.
+pub inline fn fromComptimeLatin1(comptime str: [:0]const u8) StringName {
+    if (comptime str.len == 0) return .empty;
     const S = struct {
         const key = str;
-        var value: StringName = undefined;
-        var init: bool = false;
+        var slot: std.atomic.Value(usize) = .init(0);
     };
-
-    if (S.init) return S.value;
-
-    if (raw.stringNameNewWithLatin1Chars) |func| {
-        func(@ptrCast(&S.value), @ptrCast(str.ptr), 1);
-        S.init = true;
-    } else {
-        S.value = viaString(str);
-        S.init = true;
+    const bits = S.slot.load(.acquire);
+    if (bits != 0) {
+        return .{ ._ = std.mem.toBytes(bits) };
     }
+    return initComptimeLatin1Slow(str, &S.slot);
+}
 
-    return S.value;
+/// Returns the opaque handle bits stored inside this `StringName` without
+/// assuming alignment stronger than `@alignOf(StringName)`.
+pub inline fn rawBits(self: StringName) usize {
+    comptime std.debug.assert(@sizeOf(StringName) == @sizeOf(usize));
+    return std.mem.bytesToValue(usize, &self._);
+}
+
+noinline fn initComptimeLatin1Slow(str: [:0]const u8, slot: *std.atomic.Value(usize)) StringName {
+    @branchHint(.cold);
+    var created: StringName = undefined;
+    if (raw.stringNameNewWithLatin1Chars) |func| {
+        func(@ptrCast(&created), @ptrCast(str.ptr), 1);
+    } else {
+        created = viaString(str);
+    }
+    const bits = created.rawBits();
+    if (bits != 0) slot.store(bits, .release);
+    return created;
 }
 
 /// Creates a StringName from a UTF-8 encoded string.
