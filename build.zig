@@ -125,6 +125,17 @@ pub fn build(b: *Build) !void {
     test_step.dependOn(&run_tests_singleton.step);
     b.step("test-singleton", "Run singleton-owner lookup tests").dependOn(&run_tests_singleton.step);
 
+    const tests_fiber = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/extension/fiber.zig"),
+            .target = b.graph.host,
+            .optimize = optimize,
+        }),
+    });
+    const run_tests_fiber = b.addRunArtifact(tests_fiber);
+    test_step.dependOn(&run_tests_fiber.step);
+    b.step("test-fiber-unit", "Run stackful Fiber standalone unit tests").dependOn(&run_tests_fiber.step);
+
     const bindings = bindgen.run(b, bindgen_exe, .{
         .headers = headers,
         .compatibility = selection.manifest,
