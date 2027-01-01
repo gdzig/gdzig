@@ -935,10 +935,11 @@ const ptrcall = @import("../class/ptrcall.zig");
 const default_arguments = @import("default_arguments.zig");
 
 const owned = @import("../owned.zig");
-const type_map = @import("../type_map.zig");
 
 const property_hint = @import("property_hint.zig");
 
 const Registry = @import("Registry.zig");
+
+const type_map = @import("../type_map.zig");
 
 const virtual_error = @import("virtual_error.zig");
