@@ -23,3 +23,5 @@ pub const PropertyListInstanceBinding = class.PropertyListInstanceBinding;
 pub const className = class.className;
 
 pub const Registry = @import("extension/Registry.zig");
+
+pub const virtual_error = @import("extension/virtual_error.zig");

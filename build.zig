@@ -125,6 +125,17 @@ pub fn build(b: *Build) !void {
     test_step.dependOn(&run_tests_singleton.step);
     b.step("test-singleton", "Run singleton-owner lookup tests").dependOn(&run_tests_singleton.step);
 
+    const tests_virtual_error_unit = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/extension/virtual_error.zig"),
+            .target = b.graph.host,
+            .optimize = optimize,
+        }),
+    });
+    const run_tests_virtual_error_unit = b.addRunArtifact(tests_virtual_error_unit);
+    test_step.dependOn(&run_tests_virtual_error_unit.step);
+    b.step("test-virtual-error-unit", "Run virtual error standalone unit tests").dependOn(&run_tests_virtual_error_unit.step);
+
     const bindings = bindgen.run(b, bindgen_exe, .{
         .headers = headers,
         .compatibility = selection.manifest,
