@@ -259,7 +259,7 @@ pub fn build(b: *Build) !void {
                 },
             });
 
-            if (std.mem.eql(u8, entry.name, "compatibility_minimum")) {
+            if (std.mem.eql(u8, entry.name, "compatibility_minimum") or std.mem.eql(u8, entry.name, "compat")) {
                 const fixture_options = b.addOptions();
                 fixture_options.addOption([]const u8, "compatibility_minimum", minimum_text orelse "none");
                 test_mod.addImport("fixture_options", fixture_options.createModule());

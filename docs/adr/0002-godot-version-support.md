@@ -33,12 +33,14 @@ private conversion adapters and typed legacy bindings. A method absent from the
 older API retains its current hash. The full API remains visible, so applications
 must not call unavailable methods on older engines.
 
-The public `gdzig.api_version` points to the API layout targeted by the bindings.
-Without a minimum, its target is mutable and set to the running engine at startup.
-With a minimum, its target is a constant equal to the compatibility floor, so
-version gates fold at compile time. The pointer itself is always a constant.
-The public `gdzig.engine_version` always records the actual running engine and
-can be newer than `api_version`. There is no `version` alias.
+`gdzig.api_version` is a read-only pointer to `gdzig.engine_version` in all
+builds. The minimum guarantees features; it does not cap them. Treating it as
+the actual version selected the old class registration callbacks on Godot 4.7+
+and leaked custom resources. Use `gdzig.apiAtLeast(required)` for feature gates:
+it returns true at compile time for requirements at or below the minimum and
+compares the running version otherwise. Direct reads of `api_version` are no
+longer compile-time constants. Generated method layouts still use the selected
+minimum, independently of these feature checks.
 
 Both extension entrypoints still query the actual engine once before startup.
 An older engine is rejected before registration, callbacks or IPC startup.
@@ -54,10 +56,9 @@ manifest, together with a digest of the vendored header's sorted `@name` entries
 Bindgen gates optional dispatch entries on the first measured release that
 provides the interface and treats the header `@since` tag only as a consistency
 claim, so a tag that contradicts the measured window fails the build instead of
-silently gating a binding. A selected minimum folds those interface gates at
-compile time: interfaces absent at the floor are not requested, and interfaces
-present at the floor load unconditionally. Default builds keep runtime gates
-based on the running engine.
+silently gating a binding. Interfaces guaranteed by the minimum load
+unconditionally. All other optional interfaces use the probed engine version.
+Newer engines use the newest registration path and interfaces gdzig knows.
 
 ## Alternatives rejected
 

@@ -29,6 +29,7 @@ fn expectSingleRefAndArrayRoundTrip(resource: *Resource) !void {
 
 const MyMetadata = struct {
     base: *Resource,
+    var destructions: usize = 0;
 
     pub fn create() !*MyMetadata {
         const self: *MyMetadata = allocator.create(MyMetadata) catch @panic("out of memory");
@@ -38,6 +39,7 @@ const MyMetadata = struct {
     }
 
     pub fn destroy(self: *MyMetadata) void {
+        destructions += 1;
         allocator.destroy(self);
     }
 };
@@ -47,16 +49,18 @@ fn destroyRefCountedIfUnreferenced(object: anytype) void {
 }
 
 test "engine-instantiated Resource subclass starts with one reference and releases array refs" {
-    if (!gdzig.api_version.gte(.@"4.7")) return error.SkipZigTest;
+    if (!gdzig.engine_version.gte(.@"4.7")) return error.SkipZigTest;
 
     ensureRegistered();
 
-    var custom_variant = ClassDb.instantiate(.fromType(MyMetadata));
-    defer custom_variant.deinit();
-
-    const custom = custom_variant.as(*MyMetadata) orelse return error.CustomResourceCastFailed;
-    const custom_resource = Resource.upcast(custom);
-    try expectSingleRefAndArrayRoundTrip(custom_resource);
+    const before = MyMetadata.destructions;
+    {
+        var custom_variant = ClassDb.instantiate(.fromType(MyMetadata));
+        defer custom_variant.deinit();
+        const custom = custom_variant.as(*MyMetadata) orelse return error.CustomResourceCastFailed;
+        try expectSingleRefAndArrayRoundTrip(Resource.upcast(custom));
+    }
+    try testing.expectEqual(before + 1, MyMetadata.destructions);
 
     var builtin_variant = ClassDb.instantiate(.fromComptimeLatin1("Resource"));
     defer builtin_variant.deinit();
@@ -66,7 +70,7 @@ test "engine-instantiated Resource subclass starts with one reference and releas
 }
 
 test "loaded Resource subclass starts with one reference and releases array refs" {
-    if (!gdzig.api_version.gte(.@"4.7")) return error.SkipZigTest;
+    if (!gdzig.engine_version.gte(.@"4.7")) return error.SkipZigTest;
 
     ensureRegistered();
 
@@ -86,10 +90,20 @@ test "loaded Resource subclass starts with one reference and releases array refs
     try testing.expect(file.storeString(contents));
     file.close();
 
-    const loaded = ResourceLoader.load(path, .{ .cache_mode = .cache_mode_ignore }) orelse return error.LoadedResourceMissing;
-    defer destroyRefCountedIfUnreferenced(loaded);
+    const before = MyMetadata.destructions;
+    {
+        const loaded = ResourceLoader.load(path, .{ .cache_mode = .cache_mode_ignore }) orelse return error.LoadedResourceMissing;
+        defer {
+            // Let Godot drop the last reference. Object.destroy marks destruction
+            // as user-initiated and skips the extension's destroy callback.
+            const owner = Variant.init(*Resource, loaded);
+            _ = loaded.unreference();
+            owner.deinit();
+        }
 
-    try expectSingleRefAndArrayRoundTrip(loaded);
+        try expectSingleRefAndArrayRoundTrip(loaded);
+    }
+    try testing.expectEqual(before + 1, MyMetadata.destructions);
 }
 
 const std = @import("std");

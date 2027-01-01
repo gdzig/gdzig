@@ -588,19 +588,20 @@ fn writeLegacyRangeGuard(w: *CodeWriter, function: *const Context.Function, ctx:
     const group = function.legacy_range orelse return;
     if (ctx.compatibility_minimum) |minimum| {
         if (minimum.range(group.lower, group.upper)) return;
-    }
-
-    try w.printLine(
+        try w.writeLine("if (true) {");
+    } else try w.printLine(
         "if (!gdzig.api_version.range(.{{ .major = {d}, .minor = {d}, .patch = {d} }}, .{{ .major = {d}, .minor = {d}, .patch = {d} }})) {{",
         .{ group.lower.major, group.lower.minor, group.lower.patch, group.upper.major, group.upper.minor, group.upper.patch },
     );
     w.indent += 1;
+
     const message = try std.fmt.allocPrint(
         ctx.rawAllocator(),
         "{s}.{s} is only valid on Godot [{d}.{d}.{d}, {d}.{d}.{d}); running {{d}}.{{d}}.{{d}}",
         .{ function.base.?, function.name, group.lower.major, group.lower.minor, group.lower.patch, group.upper.major, group.upper.minor, group.upper.patch },
     );
     defer ctx.rawAllocator().free(message);
+
     try w.printLine("var legacy_message: [{d}]u8 = undefined;", .{message.len + 30});
     try w.printLine(
         "const message = std.fmt.bufPrint(&legacy_message, \"{f}\", .{{ gdzig.engine_version.major, gdzig.engine_version.minor, gdzig.engine_version.patch }}) catch std.debug.panic(\"legacy range message overflow\", .{{}});",
@@ -618,13 +619,15 @@ fn writeVersionDispatch(
 ) !void {
     for (function.dispatch_ranges) |group| {
         if (ctx.compatibility_minimum) |minimum| {
-            if (!minimum.lt(group.upper)) continue;
-        }
-        try w.printLine(
+            // The method hash and adapter still target the same build-time layout.
+            if (!minimum.range(group.lower, group.upper)) continue;
+            try w.writeLine("if (true) {");
+        } else try w.printLine(
             "if (gdzig.api_version.range(.{{ .major = {d}, .minor = {d}, .patch = {d} }}, " ++
                 ".{{ .major = {d}, .minor = {d}, .patch = {d} }})) {{",
             .{ group.lower.major, group.lower.minor, group.lower.patch, group.upper.major, group.upper.minor, group.upper.patch },
         );
+
         w.indent += 1;
         if (group.available) {
             try w.print("return {s}(", .{group.adapter});
@@ -636,12 +639,14 @@ fn writeVersionDispatch(
                     first = false;
                 },
             }
+
             const optional = firstOptionalParameter(function);
             for (function.parameters.values()[0..optional]) |parameter| {
                 if (!first) try w.writeAll(", ");
                 try w.writeAll(parameter.name);
                 first = false;
             }
+
             if (optional < function.parameters.count()) {
                 if (!first) try w.writeAll(", ");
                 try w.writeAll("opt");
@@ -1863,10 +1868,8 @@ fn writeDispatchFields(w: *CodeWriter, functions: []const Context.DispatchTable.
     }
 }
 
-/// Probe the running version once, then resolve optional interfaces. A selected
-/// minimum folds interfaces absent at the floor to null and loads interfaces
-/// present at the floor unconditionally. Default builds gate on the running
-/// version.
+/// Load interfaces guaranteed by the minimum unconditionally. Gate all other
+/// optional lookups on the version already probed at startup.
 fn writeDispatchInit(
     w: *CodeWriter,
     functions: []const Context.DispatchTable.Function,
@@ -1920,15 +1923,13 @@ fn writeDispatchInit(
             ),
             .optional => {
                 if (minimum) |floor| {
-                    if (function.gate.gt(floor)) {
-                        try w.printLine(".{s} = null,", .{function.name});
-                    } else {
+                    if (floor.gte(function.gate)) {
                         try w.printLine(
                             ".{s} = @ptrCast(getProcAddress(\"{s}\").?),",
                             .{ function.name, function.api_name },
                         );
+                        continue;
                     }
-                    continue;
                 }
                 try w.printLine(
                     ".{s} = if (probe.version.gte(.{{ .major = {d}, .minor = {d}, .patch = {d} }})) @ptrCast(getProcAddress(\"{s}\")) else null,",
@@ -2473,14 +2474,9 @@ pub const testing = struct {
             \\    }
             \\};
         );
-        const reported_version = minimum orelse runtime_version;
         try w.printLine(
-            "const ApiVersion = struct {{ {s} value: Version = .{{ .major = {d}, .minor = {d}, .patch = {d} }}; }}; const gdzig = struct {{ const api_version = &ApiVersion.value; var engine_version: Version = .{{ .major = {d}, .minor = {d}, .patch = {d} }}; }};",
+            "const gdzig = struct {{ const api_version: *const Version = &engine_version; var engine_version: Version = .{{ .major = {d}, .minor = {d}, .patch = {d} }}; }};",
             .{
-                if (minimum != null) "const" else "var",
-                reported_version.major,
-                reported_version.minor,
-                reported_version.patch,
                 runtime_version.major,
                 runtime_version.minor,
                 runtime_version.patch,
@@ -2722,6 +2718,17 @@ test "dispatch preserves range order patch adapters and above-range omission" {
     const second = std.mem.indexOf(u8, output.written(), "return probe_4_6_2();").?;
     try std.testing.expect(first < second);
 
+    for ([_]common.Version{ group.lower, later.lower }, [_][]const u8{ "probe_4_6();", "probe_4_6_2();" }) |floor, call| {
+        ctx.compatibility_minimum = floor;
+        var fixed: std.Io.Writer.Allocating = .init(std.testing.allocator);
+        defer fixed.deinit();
+        var fixed_writer: CodeWriter = .init(&fixed.writer);
+        try writeVersionDispatch(&fixed_writer, &function, &ctx);
+        try std.testing.expect(std.mem.indexOf(u8, fixed.written(), "gdzig.api_version") == null);
+        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, fixed.written(), "return "));
+        try std.testing.expect(std.mem.indexOf(u8, fixed.written(), call) != null);
+    }
+
     ctx.compatibility_minimum = .@"4.7";
     var above: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer above.deinit();
@@ -2865,7 +2872,7 @@ test "dispatch emission gates optional interfaces on the measured version" {
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, text, "getProcAddress(\"get_godot_version\")"));
 }
 
-test "dispatch emission omits interfaces absent at the selected minimum" {
+test "dispatch emission gates interfaces above the selected minimum at runtime" {
     var output: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer output.deinit();
     var w: CodeWriter = .init(&output.writer);
@@ -2893,8 +2900,7 @@ test "dispatch emission omits interfaces absent at the selected minimum" {
     try writeDispatchInit(&w, &functions, try context.versionFunction(), .@"4.6");
 
     const text = output.written();
-    try std.testing.expect(std.mem.indexOf(u8, text, "getProcAddress(\"variant_get_type_by_name\")") == null);
-    try std.testing.expect(std.mem.indexOf(u8, text, ".variantGetTypeByName = null,") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, ".variantGetTypeByName = if (probe.version.gte(") != null);
 }
 
 test "dispatch emission loads interfaces present at the selected minimum unconditionally" {

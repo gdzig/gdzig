@@ -6,9 +6,8 @@ else
 
 comptime {
     if (minimum) |floor| {
-        if (!gdzig.api_version.eql(floor)) {
-            @compileError("selected version must be comptime-known and equal to the minimum");
-        }
+        if (!gdzig.apiAtLeast(floor) or !gdzig.apiAtLeast(.{ .major = 0, .minor = 0, .patch = 0 }))
+            @compileError("requirements at or below the minimum must fold to true");
     }
 }
 
@@ -17,13 +16,14 @@ pub export fn gdzig_compatibility_minimum_identity() callconv(.c) [*:0]const u8 
     return "GDZIG_COMPATIBILITY_MINIMUM_BINARY=" ++ fixture_options.compatibility_minimum;
 }
 
-test "actual runtime identity is independent of effective compatibility target" {
+test "API version follows the running engine above the minimum" {
     var actual: gdzig.Version = undefined;
     gdzig.raw.getGodotVersion(@ptrCast(&actual));
     var reported = gdzig.class.Engine.getVersionInfo();
     defer reported.deinit();
     const keys = [_][]const u8{ "major", "minor", "patch" };
     const values = [_]u32{ actual.major, actual.minor, actual.patch };
+
     for (keys, values) |key, value| {
         var name: gdzig.builtin.String = .fromLatin1(key);
         defer name.deinit();
@@ -31,9 +31,10 @@ test "actual runtime identity is independent of effective compatibility target" 
         defer component.deinit();
         try std.testing.expectEqual(value, @as(u32, @intCast(component.as(i64).?)));
     }
+
     try std.testing.expect(actual.eql(gdzig.engine_version));
-    const effective = minimum orelse actual;
-    try std.testing.expect(effective.eql(gdzig.api_version.*));
+    try std.testing.expect(actual.eql(gdzig.api_version.*));
+    try std.testing.expectEqual(actual.gte(.@"4.7"), gdzig.apiAtLeast(.@"4.7"));
 }
 
 test "fixed vararg and Alloc binds preserve deterministic Object results and caches" {

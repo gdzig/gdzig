@@ -38,14 +38,16 @@ pub fn checkOutput(output: []const u8, actual: Version, minimum: ?Version, harne
     if (std.mem.indexOf(u8, output, "Attempt to get non-existent interface function") != null) {
         return error.InterfaceResolutionFailed;
     }
-    const effective = minimum orelse actual;
+
+    const required = minimum orelse actual;
     const rejected = if (minimum) |floor| actual.lt(floor) else false;
     var diagnostic_buffer: [256]u8 = undefined;
     const diagnostic = try std.fmt.bufPrint(
         &diagnostic_buffer,
         "gdzig requires Godot {d}.{d}.{d} or newer; running {d}.{d}.{d}",
-        .{ effective.major, effective.minor, effective.patch, actual.major, actual.minor, actual.patch },
+        .{ required.major, required.minor, required.patch, actual.major, actual.minor, actual.patch },
     );
+
     const marker_prefix = "GDZIG_COMPATIBILITY_MINIMUM_REGISTERED actual=";
     const markers = std.mem.count(u8, output, marker_prefix);
 
@@ -55,21 +57,15 @@ pub fn checkOutput(output: []const u8, actual: Version, minimum: ?Version, harne
     } else {
         // Only the real IPC coordinator can prove harness acceptance.
         if (harness) return error.HarnessAcceptanceNotSupported;
+
         var marker_buffer: [256]u8 = undefined;
         const marker = try std.fmt.bufPrint(
             &marker_buffer,
-            "{s}{d}.{d}.{d} effective={d}.{d}.{d}",
-            .{
-                marker_prefix,
-                actual.major,
-                actual.minor,
-                actual.patch,
-                effective.major,
-                effective.minor,
-                effective.patch,
-            },
+            "{0s}{1d}.{2d}.{3d} effective={1d}.{2d}.{3d}",
+            .{ marker_prefix, actual.major, actual.minor, actual.patch },
         );
         if (markers != 1 or std.mem.indexOf(u8, output, marker) == null) return error.InvalidRegistration;
+
         if (std.mem.indexOf(u8, output, "gdzig requires Godot") != null or
             std.mem.indexOf(u8, output, "Error loading extension") != null or
             std.mem.indexOf(u8, output, "Failed loading resource") != null)
@@ -168,8 +164,9 @@ fn parseFixture(argv: []const []const u8) !void {
 }
 
 test "matching and newer require exact single registration" {
-    const marker = "GDZIG_COMPATIBILITY_MINIMUM_REGISTERED actual=4.7.2 effective=4.6.0\n";
+    const marker = "GDZIG_COMPATIBILITY_MINIMUM_REGISTERED actual=4.7.2 effective=4.7.2\n";
     const actual: Version = .{ .major = 4, .minor = 7, .patch = 2 };
+
     try std.testing.expect(!try checkOutput(marker, actual, .@"4.6", false));
     try std.testing.expectError(error.InvalidRegistration, checkOutput("", actual, .@"4.6", false));
     try std.testing.expectError(error.InvalidRegistration, checkOutput(marker ++ marker, actual, .@"4.6", false));
@@ -197,7 +194,7 @@ test "rejection needs exact diagnostic and no registration" {
 }
 
 test "interface resolution errors fail an otherwise valid result" {
-    const marker = "GDZIG_COMPATIBILITY_MINIMUM_REGISTERED actual=4.7.2 effective=4.6.0\n";
+    const marker = "GDZIG_COMPATIBILITY_MINIMUM_REGISTERED actual=4.7.2 effective=4.7.2\n";
     const actual: Version = .{ .major = 4, .minor = 7, .patch = 2 };
     try std.testing.expectError(error.InterfaceResolutionFailed, checkOutput(
         marker ++ "ERROR: Attempt to get non-existent interface function: 'variant_get_type_by_name'.\n",
