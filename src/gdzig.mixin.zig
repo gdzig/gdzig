@@ -23,6 +23,8 @@ pub const general = @import("general.zig");
 pub const global = @import("global.zig");
 pub const math = @import("math.zig");
 pub const random = @import("random.zig");
+/// Compile-time description of how a Zig type crosses the Godot boundary.
+pub const type_map = @import("type_map.zig");
 pub const extension = @import("extension.zig");
 pub const ptrcall = @import("class/ptrcall.zig");
 pub const testing = @import("testing.zig");

@@ -125,6 +125,17 @@ pub fn build(b: *Build) !void {
     test_step.dependOn(&run_tests_singleton.step);
     b.step("test-singleton", "Run singleton-owner lookup tests").dependOn(&run_tests_singleton.step);
 
+    const tests_type_map = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/type_map.zig"),
+            .target = b.graph.host,
+            .optimize = optimize,
+        }),
+    });
+    const run_tests_type_map = b.addRunArtifact(tests_type_map);
+    test_step.dependOn(&run_tests_type_map.step);
+    b.step("test-type-map-unit", "Run unified type-map standalone unit tests").dependOn(&run_tests_type_map.step);
+
     const bindings = bindgen.run(b, bindgen_exe, .{
         .headers = headers,
         .compatibility = selection.manifest,
