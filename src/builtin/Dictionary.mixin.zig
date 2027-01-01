@@ -7,7 +7,7 @@
 ///
 /// _Since Godot 4.4_
 pub inline fn setTyped(
-    self: *Array,
+    self: *Dictionary,
     comptime K: type,
     comptime V: type,
     key_script: ?*const Variant,
@@ -15,18 +15,21 @@ pub inline fn setTyped(
 ) void {
     const key_tag = Variant.Tag.forType(K);
     const value_tag = Variant.Tag.forType(V);
-    const key_class_name: StringName = .fromType(K);
-    const value_class_name: StringName = .fromType(V);
+    const key_class_name: StringName = if (key_tag == .object) .fromType(K) else .empty;
+    const value_class_name: StringName = if (value_tag == .object) .fromType(V) else .empty;
+    const nil_script: Variant = .nil;
 
-    raw.dictionarySetTyped(
-        self.ptr(),
-        @intFromEnum(key_tag),
-        if (key_tag == .object) key_class_name.constPtr() else null,
-        if (key_script) |s| s.constPtr() else null,
-        @intFromEnum(value_tag),
-        if (value_tag == .object) value_class_name.constPtr() else null,
-        if (value_script) |s| s.constPtr() else null,
-    );
+    if (raw.dictionarySetTyped) |func| {
+        func(
+            self.ptr(),
+            @backingInt(key_tag),
+            key_class_name.constPtr(),
+            if (key_script) |s| s.constPtr() else nil_script.constPtr(),
+            @backingInt(value_tag),
+            value_class_name.constPtr(),
+            if (value_script) |s| s.constPtr() else nil_script.constPtr(),
+        );
+    }
 }
 
 /// Gets a pointer to a Variant in a Dictionary with the given key.
@@ -35,7 +38,7 @@ pub inline fn setTyped(
 ///
 /// _Since Godot 4.1_
 pub inline fn index(self: *Dictionary, key: *const Variant) *Variant {
-    return @ptrCast(raw.dictionaryOperatorIndex(self.ptr(), key.constPtr()));
+    return @ptrCast(@alignCast(raw.dictionaryOperatorIndex(self.ptr(), key.constPtr())));
 }
 
 /// Gets a const pointer to a Variant in a Dictionary with the given key.
@@ -44,7 +47,7 @@ pub inline fn index(self: *Dictionary, key: *const Variant) *Variant {
 ///
 /// _Since Godot 4.1_
 pub inline fn indexConst(self: *const Dictionary, key: *const Variant) *const Variant {
-    return @ptrCast(raw.dictionaryOperatorIndexConst(self.constPtr(), key.constPtr()));
+    return @ptrCast(@alignCast(raw.dictionaryOperatorIndexConst(self.constPtr(), key.constPtr())));
 }
 
 // @mixin stop

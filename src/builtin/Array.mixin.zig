@@ -15,8 +15,9 @@ pub inline fn ref(self: *Array, from: *const Array) void {
 /// **Since Godot 4.1**
 pub inline fn setTyped(self: *Array, comptime T: type, script: ?*const Variant) void {
     const tag = Variant.Tag.forType(T);
-    const name: StringName = .fromType(T);
-    raw.arraySetTyped(self.ptr(), @intFromEnum(tag), if (tag == .object) name.constPtr() else null, if (script) |s| s.constPtr() else null);
+    const name: StringName = if (tag == .object) .fromType(T) else .empty;
+    const nil_script: Variant = .nil;
+    raw.arraySetTyped(self.ptr(), @backingInt(tag), name.constPtr(), if (script) |s| s.constPtr() else nil_script.constPtr());
 }
 
 /// Gets a pointer to a Variant in an Array.
@@ -25,7 +26,7 @@ pub inline fn setTyped(self: *Array, comptime T: type, script: ?*const Variant) 
 ///
 /// **Since Godot 4.1**
 pub inline fn index(self: *Array, index_: usize) *Variant {
-    return @ptrCast(raw.arrayOperatorIndex(self.ptr(), @intCast(index_)));
+    return @ptrCast(@alignCast(raw.arrayOperatorIndex(self.ptr(), @intCast(index_))));
 }
 
 /// Gets a const pointer to a Variant in an Array.
@@ -34,7 +35,7 @@ pub inline fn index(self: *Array, index_: usize) *Variant {
 ///
 /// **Since Godot 4.1**
 pub inline fn indexConst(self: *const Array, index_: usize) *const Variant {
-    return @ptrCast(raw.arrayOperatorIndexConst(self.constPtr(), @intCast(index_)));
+    return @ptrCast(@alignCast(raw.arrayOperatorIndexConst(self.constPtr(), @intCast(index_))));
 }
 
 // @mixin stop
