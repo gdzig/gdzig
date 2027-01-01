@@ -37,15 +37,25 @@ const godot_compatibility_minimum: ?Version = if (@import("build_options").godot
 else
     null;
 
+/// Whether the build minimum or the running engine satisfies an API requirement.
+pub const ApiAvailability = enum {
+    /// Every engine accepted by this build meets the requirement.
+    guaranteed,
+    /// The running engine meets the requirement, but the build does not require it.
+    available,
+    /// The running engine is too old.
+    unavailable,
+};
+
 /// Requirements guaranteed by the build minimum need no runtime version read.
-pub inline fn apiAtLeast(comptime required: Version) bool {
+pub inline fn apiAvailability(comptime required: Version) ApiAvailability {
     if (godot_compatibility_minimum) |floor| {
-        if (comptime floor.gte(required)) return true;
+        if (comptime floor.gte(required)) return .guaranteed;
     }
-    return api_version.gte(required);
+    return if (api_version.gte(required)) .available else .unavailable;
 }
 
-/// API available on the running engine. Use `apiAtLeast` for foldable feature checks.
+/// API available on the running engine. Use `apiAvailability` for foldable feature checks.
 pub const api_version: *const Version = &engine_version;
 
 /// Actual running engine version, populated during initialization in every build.

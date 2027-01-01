@@ -6,8 +6,9 @@ else
 
 comptime {
     if (minimum) |floor| {
-        if (!gdzig.apiAtLeast(floor) or !gdzig.apiAtLeast(.{ .major = 0, .minor = 0, .patch = 0 }))
-            @compileError("requirements at or below the minimum must fold to true");
+        if (gdzig.apiAvailability(floor) != .guaranteed or
+            gdzig.apiAvailability(.{ .major = 0, .minor = 0, .patch = 0 }) != .guaranteed)
+            @compileError("requirements at or below the minimum must be guaranteed");
     }
 }
 
@@ -34,7 +35,7 @@ test "API version follows the running engine above the minimum" {
 
     try std.testing.expect(actual.eql(gdzig.engine_version));
     try std.testing.expect(actual.eql(gdzig.api_version.*));
-    try std.testing.expectEqual(actual.gte(.@"4.7"), gdzig.apiAtLeast(.@"4.7"));
+    try std.testing.expectEqual(actual.gte(.@"4.7"), gdzig.apiAvailability(.@"4.7") != .unavailable);
 }
 
 test "fixed vararg and Alloc binds preserve deterministic Object results and caches" {

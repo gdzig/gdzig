@@ -584,15 +584,22 @@ fn writeSignal(w: *CodeWriter, signal: *const Context.Signal, class: *const Cont
     try w.writeLine("};");
 }
 
+// Method layouts still follow the selected hash, not the running engine.
+const binding_version_decl = "const binding_version: gdzig.Version = .{{ .major = {d}, .minor = {d}, .patch = {d} }};";
+const binding_range = "{s}.range(.{{ .major = {d}, .minor = {d}, .patch = {d} }}, " ++
+    ".{{ .major = {d}, .minor = {d}, .patch = {d} }})";
+
 fn writeLegacyRangeGuard(w: *CodeWriter, function: *const Context.Function, ctx: *const Context) !void {
     const group = function.legacy_range orelse return;
-    if (ctx.compatibility_minimum) |minimum| {
+    const version = if (ctx.compatibility_minimum) |minimum| blk: {
         if (minimum.range(group.lower, group.upper)) return;
-        try w.writeLine("if (true) {");
-    } else try w.printLine(
-        "if (!gdzig.api_version.range(.{{ .major = {d}, .minor = {d}, .patch = {d} }}, .{{ .major = {d}, .minor = {d}, .patch = {d} }})) {{",
-        .{ group.lower.major, group.lower.minor, group.lower.patch, group.upper.major, group.upper.minor, group.upper.patch },
-    );
+        try w.printLine(binding_version_decl, .{ minimum.major, minimum.minor, minimum.patch });
+        break :blk "binding_version";
+    } else "gdzig.api_version";
+
+    try w.printLine("if (!" ++ binding_range ++ ") {{", .{
+        version, group.lower.major, group.lower.minor, group.lower.patch, group.upper.major, group.upper.minor, group.upper.patch,
+    });
     w.indent += 1;
 
     const message = try std.fmt.allocPrint(
@@ -618,15 +625,15 @@ fn writeVersionDispatch(
     ctx: *const Context,
 ) !void {
     for (function.dispatch_ranges) |group| {
-        if (ctx.compatibility_minimum) |minimum| {
-            // The method hash and adapter still target the same build-time layout.
+        const version = if (ctx.compatibility_minimum) |minimum| blk: {
             if (!minimum.range(group.lower, group.upper)) continue;
-            try w.writeLine("if (true) {");
-        } else try w.printLine(
-            "if (gdzig.api_version.range(.{{ .major = {d}, .minor = {d}, .patch = {d} }}, " ++
-                ".{{ .major = {d}, .minor = {d}, .patch = {d} }})) {{",
-            .{ group.lower.major, group.lower.minor, group.lower.patch, group.upper.major, group.upper.minor, group.upper.patch },
-        );
+            try w.printLine(binding_version_decl, .{ minimum.major, minimum.minor, minimum.patch });
+            break :blk "binding_version";
+        } else "gdzig.api_version";
+
+        try w.printLine("if (" ++ binding_range ++ ") {{", .{
+            version, group.lower.major, group.lower.minor, group.lower.patch, group.upper.major, group.upper.minor, group.upper.patch,
+        });
 
         w.indent += 1;
         if (group.available) {
@@ -2449,7 +2456,6 @@ pub const testing = struct {
         var w: CodeWriter = .init(output);
         try w.writeLine(
             \\const std = @import("std");
-            \\const Version = @import("common").Version;
             \\const c = struct {
             \\    const GDExtensionMethodBindPtr = ?*anyopaque;
             \\    const GDExtensionConstTypePtr = ?*const anyopaque;
@@ -2475,7 +2481,7 @@ pub const testing = struct {
             \\};
         );
         try w.printLine(
-            "const gdzig = struct {{ const api_version: *const Version = &engine_version; var engine_version: Version = .{{ .major = {d}, .minor = {d}, .patch = {d} }}; }};",
+            "const gdzig = struct {{ const Version = @import(\"common\").Version; const api_version: *const Version = &engine_version; var engine_version: Version = .{{ .major = {d}, .minor = {d}, .patch = {d} }}; }};",
             .{
                 runtime_version.major,
                 runtime_version.minor,
@@ -2672,6 +2678,13 @@ test "legacy writer guards runtime ranges and omits declarations above a minimum
     try std.testing.expect(std.mem.indexOf(u8, out.written(), "gdzig.api_version.range") != null);
     try std.testing.expect(std.mem.indexOf(u8, out.written(), "probe_4_6_legacy_ptr") != null);
     try std.testing.expect(std.mem.indexOf(u8, out.written(), ", 111);") != null);
+
+    out.clearRetainingCapacity();
+    ctx.compatibility_minimum = common.Version.parse("4.5.0");
+    try writeClassFunction(&writer, &class, &function, &ctx);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "if (!binding_version.range(") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "if (true)") == null);
+
     out.clearRetainingCapacity();
     ctx.compatibility_minimum = common.Version.parse("4.6.0");
     try writeClassFunction(&writer, &class, &function, &ctx);
@@ -2724,6 +2737,9 @@ test "dispatch preserves range order patch adapters and above-range omission" {
         defer fixed.deinit();
         var fixed_writer: CodeWriter = .init(&fixed.writer);
         try writeVersionDispatch(&fixed_writer, &function, &ctx);
+
+        try std.testing.expect(std.mem.indexOf(u8, fixed.written(), "if (binding_version.range(") != null);
+        try std.testing.expect(std.mem.indexOf(u8, fixed.written(), "if (true)") == null);
         try std.testing.expect(std.mem.indexOf(u8, fixed.written(), "gdzig.api_version") == null);
         try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, fixed.written(), "return "));
         try std.testing.expect(std.mem.indexOf(u8, fixed.written(), call) != null);

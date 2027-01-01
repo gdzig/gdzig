@@ -36,9 +36,10 @@ must not call unavailable methods on older engines.
 `gdzig.api_version` is a read-only pointer to `gdzig.engine_version` in all
 builds. The minimum guarantees features; it does not cap them. Treating it as
 the actual version selected the old class registration callbacks on Godot 4.7+
-and leaked custom resources. Use `gdzig.apiAtLeast(required)` for feature gates:
-it returns true at compile time for requirements at or below the minimum and
-compares the running version otherwise. Direct reads of `api_version` are no
+and leaked custom resources. `gdzig.apiAvailability(required)` returns
+`.guaranteed` at compile time for requirements at or below the minimum.
+Otherwise the running version determines whether the result is `.available`
+or `.unavailable`. Direct reads of `api_version` are no
 longer compile-time constants. Generated method layouts still use the selected
 minimum, independently of these feature checks.
 

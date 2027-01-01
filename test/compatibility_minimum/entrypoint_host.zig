@@ -74,9 +74,17 @@ fn reset(actual: gdzig.Version) void {
 fn expectVersion(actual: gdzig.Version) !void {
     try std.testing.expect(actual.eql(gdzig.engine_version));
     try std.testing.expect(actual.eql(gdzig.api_version.*));
+
     const patch: gdzig.Version = .{ .major = 4, .minor = 7, .patch = 2 };
-    try std.testing.expectEqual(actual.gte(patch), gdzig.apiAtLeast(patch));
-    try std.testing.expectEqual(actual.gte(snapshot), gdzig.apiAtLeast(snapshot));
+    inline for (.{ patch, snapshot }) |required| {
+        const expected: gdzig.ApiAvailability = if (minimum != null and minimum.?.gte(required))
+            .guaranteed
+        else if (actual.gte(required))
+            .available
+        else
+            .unavailable;
+        try std.testing.expectEqual(expected, gdzig.apiAvailability(required));
+    }
 }
 
 test "real normal entrypoint queries once and rejects before registration" {

@@ -43,11 +43,17 @@ vendored snapshot. Read fields with `gdzig.api_version.major` or copy the value
 with `gdzig.api_version.*`. Do not assign through the pointer.
 
 For feature checks, replace `gdzig.api_version.gte(.@"4.7")` with
-`gdzig.apiAtLeast(.@"4.7")` to keep compile-time folding. The argument must be
-known at compile time. A 4.6 minimum makes `gdzig.apiAtLeast(.@"4.6")` a constant
-true, but a check for 4.7 uses the running engine. For a half-open range use
-`gdzig.apiAtLeast(lower) and !gdzig.apiAtLeast(upper)`. Direct comparisons of
-`api_version` still work at runtime, not in a `comptime` block.
+`gdzig.apiAvailability(.@"4.7") != .unavailable` to keep compile-time folding.
+The argument must be known at compile time. The result is an `ApiAvailability`:
+
+- `.guaranteed`: the build minimum covers the requirement. Zig resolves this at compile time.
+- `.available`: the running engine meets a requirement not guaranteed by the build.
+- `.unavailable`: the running engine is too old.
+
+With a 4.6 minimum, checking 4.6 always gives `.guaranteed`. Checking 4.7 gives
+`.unavailable` on 4.6.3 and `.available` on 4.7.2. Without a minimum, only the
+last two outcomes are possible. Direct comparisons of `api_version` still work
+at runtime, not in a `comptime` block.
 
 ```zig
 const actual = gdzig.engine_version;
