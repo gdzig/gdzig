@@ -125,6 +125,17 @@ pub fn build(b: *Build) !void {
     test_step.dependOn(&run_tests_singleton.step);
     b.step("test-singleton", "Run singleton-owner lookup tests").dependOn(&run_tests_singleton.step);
 
+    const tests_classdb_validation = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/extension/classdb_validation.zig"),
+            .target = b.graph.host,
+            .optimize = optimize,
+        }),
+    });
+    const run_tests_classdb_validation = b.addRunArtifact(tests_classdb_validation);
+    test_step.dependOn(&run_tests_classdb_validation.step);
+    b.step("test-classdb-validation-unit", "Run ClassDB pre-registration validation unit tests").dependOn(&run_tests_classdb_validation.step);
+
     const bindings = bindgen.run(b, bindgen_exe, .{
         .headers = headers,
         .compatibility = selection.manifest,

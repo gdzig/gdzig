@@ -22,4 +22,6 @@ pub const DestroyInstanceBinding = class.DestroyInstanceBinding;
 pub const PropertyListInstanceBinding = class.PropertyListInstanceBinding;
 pub const className = class.className;
 
+pub const classdb_validation = @import("extension/classdb_validation.zig");
+
 pub const Registry = @import("extension/Registry.zig");
