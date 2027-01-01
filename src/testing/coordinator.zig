@@ -101,20 +101,10 @@ const Runner = struct {
     fn collectFolderMetadata(self: *Runner, folder: []const u8, folder_idx: u32) !void {
         const folder_name = std.fs.path.basename(folder);
 
-        // Spawn Godot with stdin/stdout piped
-        var child = try self.spawnGodot(folder);
-        defer {
-            _ = child.wait(self.io) catch {};
-        }
-
-        // Send query_metadata command
-        try self.sendCommand(&child, .query_metadata);
-
-        // Read response from stdout, filtering out Godot noise
         var godot_output: std.ArrayList(u8) = .empty;
         defer godot_output.deinit(self.allocator);
 
-        const response = try self.readResponse(&child, &godot_output);
+        const response = try self.request(folder, .query_metadata, &godot_output);
         if (response) |resp| {
             defer {
                 var r = resp;
@@ -149,9 +139,6 @@ const Runner = struct {
             }
             return error.NoResponse;
         }
-
-        // Send exit command
-        try self.sendCommand(&child, .exit);
     }
 
     fn handleRunTest(self: *Runner, global_index: u32) !void {
@@ -170,13 +157,6 @@ const Runner = struct {
         // Tell the build server we're starting the test.
         try self.server.serveStringMessage(.test_started, &.{});
 
-        // Spawn Godot
-        var child = try self.spawnGodot(folder);
-        defer _ = child.wait(self.io) catch {};
-
-        // Send run_test command
-        try self.sendCommand(&child, .{ .run_test = mapping.local_index });
-
         // Read response, collecting Godot output
         var godot_output: std.ArrayList(u8) = .empty;
         defer godot_output.deinit(self.allocator);
@@ -185,7 +165,7 @@ const Runner = struct {
         // In particular, resource_refcount tests intentionally skip below 4.7.
         // Missing responses still leave the outcome as a failure.
         var outcome: protocol.TestOutcome = .fail;
-        const response = try self.readResponse(&child, &godot_output);
+        const response = try self.request(folder, .{ .run_test = mapping.local_index }, &godot_output);
         if (response) |resp| {
             defer {
                 var r = resp;
@@ -199,9 +179,6 @@ const Runner = struct {
                 .metadata => {},
             }
         }
-
-        // Send exit command
-        self.sendCommand(&child, .exit) catch {};
 
         // If test failed, print Godot's output to stderr
         if (outcome == .fail and godot_output.items.len > 0) {
@@ -227,40 +204,32 @@ const Runner = struct {
         });
     }
 
-    /// Send a command to the child process stdin
-    fn sendCommand(self: *Runner, child: *std.process.Child, cmd: protocol.Command) !void {
+    /// Each process handles one request. The test side runs lines in order, writes the result back, and then handles exit,
+    /// so both commands can be sent at once and then read until the child process closes the pipe.
+    fn request(self: *Runner, folder: []const u8, cmd: protocol.Command, godot_output: *std.ArrayList(u8)) !?protocol.Response {
+        var child = try self.spawnGodot(folder);
+        defer child.kill(self.io);
+
         const stdin = child.stdin orelse return error.NoStdin;
         var buf: [4096]u8 = undefined;
         var writer = stdin.writerStreaming(self.io, &buf);
         try protocol.writeCommand(&writer.interface, cmd);
+        try protocol.writeCommand(&writer.interface, .exit);
         try writer.interface.flush();
-    }
 
-    /// Read lines from Godot's stdout until we get an IPC response.
-    /// Non-IPC lines are collected in godot_output for error display.
-    fn readResponse(self: *Runner, child: *std.process.Child, godot_output: *std.ArrayList(u8)) !?protocol.Response {
-        const stdout = child.stdout orelse return null;
-        var line_buf: std.ArrayList(u8) = .empty;
-        defer line_buf.deinit(self.allocator);
+        // On Windows, Godot waits for the reader when it flushes stderr. If only stdout is read,
+        // one engine diagnostic can make both sides wait for each other. Read concurrently, and parse the protocol only from stdout.
+        var buffer: File.MultiReader.Buffer(2) = undefined;
+        var output: File.MultiReader = undefined;
+        output.init(self.allocator, self.io, buffer.toStreams(), &.{ child.stdout.?, child.stderr.? });
+        defer output.deinit();
+        try output.fillRemaining(.none);
+        try output.checkAnyError();
+        _ = try child.wait(self.io);
 
-        var read_buf: [4096]u8 = undefined;
-        var stdout_reader = stdout.readerStreaming(self.io, &read_buf);
-
-        while (true) {
-            // Read bytes until we find a newline
-            line_buf.clearRetainingCapacity();
-            while (true) {
-                const byte_slice = stdout_reader.interface.take(1) catch return null;
-                if (byte_slice.len == 0) return null; // EOF
-
-                const byte = byte_slice[0];
-                if (byte == '\n') break;
-                try line_buf.append(self.allocator, byte);
-            }
-
-            const line = line_buf.items;
-
-            // Check if this is an IPC message
+        try godot_output.appendSlice(self.allocator, output.reader(1).buffered());
+        var lines = std.mem.splitScalar(u8, output.reader(0).buffered(), '\n');
+        while (lines.next()) |line| {
             if (protocol.isIpcMessage(line)) {
                 if (try protocol.parseResponse(self.allocator, line)) |resp| {
                     return resp;
@@ -271,6 +240,7 @@ const Runner = struct {
                 try godot_output.append(self.allocator, '\n');
             }
         }
+        return null;
     }
 
     fn spawnGodot(self: *Runner, folder: []const u8) !std.process.Child {
