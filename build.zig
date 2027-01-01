@@ -245,6 +245,7 @@ pub fn build(b: *Build) !void {
         var tests_dir = try compat.root(b).root_dir.handle.openDir(b.graph.io, "test", .{ .iterate = true });
         defer tests_dir.close(b.graph.io);
 
+        const zig_compat = b.createModule(.{ .root_source_file = b.path("src/compat.zig") });
         var iter = tests_dir.iterate();
         while (iter.next(b.graph.io) catch null) |entry| {
             if (entry.kind != .directory) continue;
@@ -255,12 +256,10 @@ pub fn build(b: *Build) !void {
                 .optimize = optimize,
                 .imports = &.{
                     .{ .name = "gdzig", .module = gdzig_mod },
+                    .{ .name = "zig_compat", .module = zig_compat },
                 },
             });
 
-            if (std.mem.eql(u8, entry.name, "variant")) {
-                test_mod.addImport("zig_compat", b.createModule(.{ .root_source_file = b.path("src/compat.zig") }));
-            }
             if (std.mem.eql(u8, entry.name, "compatibility_minimum") or std.mem.eql(u8, entry.name, "compat")) {
                 const fixture_options = b.addOptions();
                 fixture_options.addOption([]const u8, "compatibility_minimum", minimum_text orelse "none");

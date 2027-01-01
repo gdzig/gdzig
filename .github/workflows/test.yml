@@ -32,7 +32,7 @@ jobs:
           # On PRs the first parent of the test merge is the base branch.
           if [[ "$GITHUB_EVENT_NAME" != pull_request ]] || ! git diff --quiet HEAD^ HEAD -- \
               vendor/gdextension_interface.{h,zig} tools/translate .github/workflows/test.yml; then
-            python3 tools/translate/regenerate.py --check
+            zig build --build-file tools/translate/build.zig check
           fi
 
   # Quick test for PRs - Godot compatibility target on Linux

@@ -1,4 +1,4 @@
-//! Generated from gdextension_interface.h by tools/translate/regenerate.py.
+//! Generated from gdextension_interface.h by tools/translate/regenerate.zig.
 const target = @import("builtin").target;
 const arch = target.cpu.arch;
 // Match the pinned C translator's fixedEnumTagType and wchar_t rules.

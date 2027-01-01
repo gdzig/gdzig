@@ -25,16 +25,17 @@ Normal builds do not download or run a C translator.
    (cd vendor && mise exec -- godot --headless --dump-extension-api-with-docs --dump-gdextension-interface)
    ```
 
-   Regenerate the Zig interface from that header with Zig 0.17.1. This maintenance
-   step needs Python 3, curl, tar and GitHub access. It verifies pinned archives of
-   translate-c and arocc before building them in a temporary directory.
+   Regenerate the Zig interface with Zig 0.17.1. The maintenance build fetches
+   translate-c and arocc from GitHub and verifies their Zig package hashes.
+   When updating translate-c, match its arocc hash in `tools/translate/build.zig.zon`
+   so Zig reuses the GitHub package instead of fetching from Codeberg.
 
    ```sh
-   mise exec -- python3 tools/translate/regenerate.py
-   mise exec -- python3 tools/translate/regenerate.py --check
+   mise exec -- zig build --build-file tools/translate/build.zig regenerate
+   mise exec -- zig build --build-file tools/translate/build.zig check
    ```
 
-   Commit the Zig interface with the header. CI runs `--check` to catch stale output.
+   Commit the Zig interface with the header. CI runs `check` to catch stale output.
    If a new header introduces platform-dependent types, check their ABI on native
    and web targets before accepting the translation.
 
