@@ -18,7 +18,7 @@ pub fn unregister(r: *Registry) void {
 
 test "godot version is 4.x" {
     // Tests run inside Godot via `zig build test`
-    try std.testing.expectEqual(4, godot.version.major);
+    try std.testing.expectEqual(4, godot.engine_version.major);
 }
 
 const std = @import("std");
