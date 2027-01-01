@@ -153,6 +153,43 @@ pub fn build(b: *Build) !void {
     test_step.dependOn(&run_tests_hot_reload_unit.step);
     b.step("test-hot-reload-unit", "Run hot reload standalone unit tests").dependOn(&run_tests_hot_reload_unit.step);
 
+    // Pure declaration checks do not start the engine. Each negative case must produce the corresponding diagnostic; any other compilation failure does not count as a pass.
+    const export_tests = b.step("test-exports-unit", "Check declarative exports and expected compilation errors");
+    const schema = b.createModule(.{
+        .root_source_file = b.path("src/extension/auto_register.zig"),
+        .target = b.graph.host,
+        .optimize = optimize,
+    });
+    export_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = schema })).step);
+    for ([_]struct {
+        name: []const u8,
+        message: []const u8,
+    }{
+        .{ .name = "count", .message = "has more default arguments than the number of available parameters" },
+        .{ .name = "narrow", .message = "default value for argument 1 is not valid for u8" },
+        .{ .name = "callback", .message = "Only the current instance can be accepted" },
+        .{ .name = "collision", .message = "collides with generated property accessor '_get_clear_button' on rejected.Bad" },
+        .{ .name = "icon", .message = "Inspector button text or icon is empty, contains a separator, or is not valid UTF-8" },
+    }) |bad| {
+        const scenario = b.addOptions();
+        scenario.addOption([]const u8, "name", bad.name);
+        const rejected = b.addExecutable(.{
+            .name = b.fmt("rejected-{s}", .{bad.name}),
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("test/auto_register/rejected.zig"),
+                .target = b.graph.host,
+                .optimize = optimize,
+                .imports = &.{
+                    .{ .name = "schema", .module = schema },
+                    .{ .name = "scenario", .module = scenario.createModule() },
+                },
+            }),
+        });
+        rejected.expect_errors = .{ .contains = bad.message };
+        export_tests.dependOn(&rejected.step);
+    }
+    test_step.dependOn(export_tests);
+
     const tests_owned_unit = b.addTest(.{
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/owned.zig"),
@@ -408,6 +445,7 @@ pub fn build(b: *Build) !void {
             }
 
             const needs_deferred = std.mem.eql(u8, entry.name, "compat") or
+                std.mem.eql(u8, entry.name, "auto_register") or
                 std.mem.eql(u8, entry.name, "onready") or
                 std.mem.eql(u8, entry.name, "hot_reload") or
                 std.mem.eql(u8, entry.name, "async") or

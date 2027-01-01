@@ -524,12 +524,17 @@ pub fn Class(comptime T: type) type {
             comptime decl_name: [:0]const u8,
             comptime options: Method(T).CreateOptions,
         ) *Method(T) {
+            return self.queueMethod(godot_name, Method(T).fromDecl(godot_name, decl_name, options));
+        }
+
+        /// Regular exports and automatically generated button getters share method indices; duplicate registrations use the first registered signature.
+        fn queueMethod(self: *Self, comptime godot_name: [:0]const u8, descriptor: Method(T)) *Method(T) {
             const pk = comptime PrehashedKey.init(godot_name);
             const alloc = self.allocator();
             const gop = self.method_index.getOrPutAdapted(alloc, pk, PrehashedStringAdapter{}) catch @panic("OOM");
             if (gop.found_existing) return gop.value_ptr.*;
             const method_info = alloc.create(Method(T)) catch @panic("OOM");
-            method_info.* = Method(T).fromDecl(godot_name, decl_name, options);
+            method_info.* = descriptor;
             gop.key_ptr.* = godot_name;
             gop.value_ptr.* = method_info;
             self.methods.append(alloc, method_info) catch @panic("OOM");
@@ -577,7 +582,12 @@ pub fn Class(comptime T: type) type {
             if (self.hasPropertyComptime(prop_spec.name)) return;
             const getter_accessor: Accessor(T) = switch (prop_spec.getter) {
                 .none => .none,
-                .decl => |d| .{ .method = self.getOrCreateDeclMethod(d.godot_name, d.decl_name, .auto) },
+                .decl => |d| .{
+                    .method = if (d.button_method) |action|
+                        self.queueMethod(d.godot_name, Method(T).buttonGetter(d.godot_name, action))
+                    else
+                        self.getOrCreateDeclMethod(d.godot_name, d.decl_name, .auto),
+                },
                 .field => |f| .{ .method = self.getOrCreateFieldGetter(f.godot_name, f.field_name) },
             };
             const setter_accessor: Accessor(T) = switch (prop_spec.setter) {
@@ -597,7 +607,10 @@ pub fn Class(comptime T: type) type {
 
         /// Target hook invoked by `auto_register.apply` for each resolved standalone method.
         pub fn addAutoMethod(self: *Self, comptime method_spec: auto_register.ResolvedMethod) void {
-            _ = self.getOrCreateDeclMethod(method_spec.godot_name, method_spec.decl_name, .{ .arg_names = method_spec.arg_names });
+            _ = self.getOrCreateDeclMethod(method_spec.godot_name, method_spec.decl_name, .{
+                .arg_names = method_spec.arg_names,
+                .defaults = method_spec.defaults,
+            });
         }
 
         /// Target hook invoked by `auto_register.apply` for each resolved integer constant.
@@ -815,6 +828,8 @@ pub fn Method(comptime T: type) type {
             flags: MethodFlags = .{},
             /// Default argument values.
             default_arguments: []const *const Variant = &.{},
+            /// The registry boxes plain literals. Use either this or manually supplied default_arguments.
+            defaults: []const auto_register.DefaultArgument = &.{},
             /// Parameter names, one per argument after the receiver. Empty leaves them unnamed.
             arg_names: []const [:0]const u8 = &.{},
 
@@ -843,9 +858,22 @@ pub fn Method(comptime T: type) type {
         /// name: the method name Godot sees (e.g., "get_health")
         /// decl_name: the Zig decl name (e.g., "getHealth")
         pub fn fromDecl(comptime name: [:0]const u8, comptime decl_name: [:0]const u8, comptime options: CreateOptions) Self {
-            const config = method.MethodConfig(T).fromName(name, decl_name, options);
+            return fromConfig(method.MethodConfig(T).fromName(name, decl_name, options));
+        }
+
+        /// Each read constructs the object method from the current instance. Reading does not execute the action or cache pointers from a previously loaded library.
+        fn buttonGetter(comptime name: [:0]const u8, comptime action: [:0]const u8) Self {
+            const Getter = struct {
+                fn get(instance: *T) gdzig.builtin.Callable {
+                    return gdzig.builtin.Callable.initObjectMethod(gdzig.class.Object.upcast(instance), StringName.fromComptimeLatin1(action));
+                }
+            };
+            return fromConfig(method.MethodConfig(T).fromFunction(name, name, Getter.get, .auto));
+        }
+
+        fn fromConfig(comptime config: method.MethodConfig(T)) Self {
             return .{
-                .name = name,
+                .name = config.name,
                 .return_info = if (config.return_value_info) |info| info.* else null,
                 .arg_info = config.argument_info,
                 .register_fn = &struct {
@@ -1406,7 +1434,6 @@ fn Callbacks(comptime T: type) type {
         }
     };
 }
-
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

@@ -216,6 +216,12 @@ pub const Variant = extern struct {
             return null;
         }
 
+        // Scalars occupy a full 64-bit slot in Variant. Check the range for narrow parameters first
+        // so that explicit overrides from scripts do not pass overflow to @intCast or silently produce infinity.
+        if (comptime @typeInfo(T) == .int and @bitSizeOf(T) < 64) return std.math.cast(T, self.data.int);
+        if (comptime T == f32) {
+            if (std.math.isFinite(self.data.float) and @abs(self.data.float) > std.math.floatMax(f32)) return null;
+        }
         if (comptime tag.isInlinePod()) {
             return readInlinePod(self, T, tag);
         }
@@ -999,9 +1005,9 @@ pub const Variant = extern struct {
                 Callable => .callable,
                 Color => .color,
                 Dictionary => .dictionary,
-                f64 => .float,
+                f32, f64 => .float,
                 comptime_float => .float,
-                i64 => .int,
+                i8, i16, i32, i64, u8, u16, u32, u64 => .int,
                 comptime_int => .int,
                 NodePath => .node_path,
                 PackedByteArray => .packed_byte_array,
@@ -1403,6 +1409,21 @@ test "inline POD Variant operators and getObjectInstanceId" {
     try testing.expectEqual(@as(u64, 777), @backingInt(fake_obj_var.getObjectInstanceId()));
     try testing.expect(fake_obj_var.eql(fake_obj_var));
     try testing.expect(!fake_obj_var.notEql(fake_obj_var));
+}
+
+test "integer and floating-point Variant values preserve narrow values and return null when extraction is out of range" {
+    const expect = std.testing.expect;
+    inline for (.{ i8, u8, i16, u16, i32, u32, i64, u64 }) |T| {
+        const max = std.math.maxInt(T);
+        const v = Variant.init(T, max);
+        try expect(v.tag == .int and v.as(T).? == max);
+        if (@bitSizeOf(T) < 64) {
+            try expect(Variant.init(i64, max + 1).as(T) == null);
+            try expect(Variant.init(i64, std.math.minInt(T) - 1).as(T) == null);
+        }
+    }
+    try expect(Variant.init(f32, 1.25).as(f64).? == 1.25);
+    try expect(Variant.init(f64, 1.0e100).as(f32) == null);
 }
 
 const std = @import("std");

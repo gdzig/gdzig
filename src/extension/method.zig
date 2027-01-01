@@ -1,5 +1,29 @@
 pub const ClassNameResolver = *const fn () StringName;
 
+/// Literals are boxed after the engine finishes initializing. The caller owns the returned value; temporary text is released here.
+fn boxedDefault(comptime value: default_arguments.Value) Variant {
+    return switch (value) {
+        .nil => .nil,
+        .boolean => |v| .init(bool, v),
+        .int => |v| .init(i64, v),
+        .float => |v| .init(f64, v),
+        .string_name => |s| blk: {
+            var name = StringName.fromUtf8(s);
+            defer name.deinit();
+            break :blk .init(StringName, name);
+        },
+        .string, .node_path => |s| blk: {
+            const String = gdzig.builtin.String;
+            var text = String.fromUtf8(s) catch @panic("Failed to construct default argument text");
+            defer text.deinit();
+            if (comptime value == .string) break :blk .init(String, text);
+            var path = gdzig.builtin.NodePath.fromString(text);
+            defer path.deinit();
+            break :blk .init(gdzig.builtin.NodePath, path);
+        },
+    };
+}
+
 /// Infers GDExtension method argument or return metadata from a Zig type.
 ///
 /// Non-optional Godot class pointers (`*Node`, `*Resource`, `*MyClass`) emit
@@ -102,6 +126,14 @@ pub fn registerMethod(comptime Class: type, comptime config: MethodConfig(Class)
     }
     const return_value_metadata = sanitizeMetadataForApi(config.return_value_metadata, supports_required);
 
+    // ClassDB copies default values during registration. Pointers only borrow storage on this stack; values are boxed again on reload.
+    var values: [config.defaults.len]Variant = undefined;
+    var pointers: [config.defaults.len]*const Variant = undefined;
+    inline for (config.defaults, 0..) |value, i| {
+        values[i] = boxedDefault(value);
+        pointers[i] = &values[i];
+    }
+    defer for (values) |item| item.deinit();
     classdb.registerMethod(Class, void, &class_name, .{
         .name = &method_name,
         .flags = config.flags,
@@ -109,7 +141,7 @@ pub fn registerMethod(comptime Class: type, comptime config: MethodConfig(Class)
         .return_value_metadata = return_value_metadata,
         .argument_info = &argument_info,
         .argument_metadata = &argument_metadata,
-        .default_arguments = config.default_arguments,
+        .default_arguments = if (config.defaults.len > 0) &pointers else config.default_arguments,
     }, .{
         .call = config.call,
         .ptr_call = config.ptr_call,
@@ -130,6 +162,7 @@ pub fn MethodConfig(comptime Class: type) type {
         arg_class_resolvers: []const ?ClassNameResolver = &.{},
         argument_metadata: []const classdb.MethodArgumentMetadata = &.{},
         default_arguments: []const *const Variant = &.{},
+        defaults: []const default_arguments.Value = &.{},
         arg_names: []const [:0]const u8 = &.{},
         call: ?classdb.Call(Class, void) = null,
         ptr_call: ?classdb.PtrCall(Class, void) = null,
@@ -139,15 +172,25 @@ pub fn MethodConfig(comptime Class: type) type {
         /// Creates a MethodConfig from a method name and decl name.
         /// The name is what Godot sees (snake_case), decl_name is the Zig decl.
         pub fn fromName(comptime name: [:0]const u8, comptime decl_name: [:0]const u8, comptime options: Registry.Method(Class).CreateOptions) Self {
+            return fromFunction(name, decl_name, @field(Class, decl_name), options);
+        }
+
+        /// Declared methods and synthesized getters share the same varcall, ptrcall, ownership, and error handling.
+        pub fn fromFunction(comptime name: [:0]const u8, comptime decl_name: [:0]const u8, comptime function: anytype, comptime options: Registry.Method(Class).CreateOptions) Self {
             // Large argument lists generate metadata, ownership checks, and both call adapters during declaration.
             @setEvalBranchQuota(20_000);
-            const MethodType = @TypeOf(@field(Class, decl_name));
+            const MethodType = @TypeOf(function);
             const Args = @typeInfo(MethodType).@"fn".param_types;
             const ReturnType = @typeInfo(MethodType).@"fn".return_type orelse void;
             const PayloadType = virtual_error.PayloadOf(ReturnType);
             const receiver_kind: ReceiverKind = .fromParams(Class, Args);
             const arg_offset: usize = if (receiver_kind == .instance) 1 else 0;
             const arg_count = Args.len - arg_offset;
+            if (options.default_arguments.len != 0 and options.defaults.len != 0)
+                @compileError("The same method cannot declare two sets of default arguments");
+            if (options.default_arguments.len > arg_count) @compileError("The number of default arguments exceeds the number of method parameters");
+            const literals = comptime default_arguments.checked(@typeName(Class) ++ "." ++ decl_name, Args[arg_offset..], options.defaults);
+            const required = arg_count - literals.len - options.default_arguments.len;
             var flags = options.flags;
             flags.method_flag_static = receiver_kind == .none;
             if (options.arg_names.len != 0 and options.arg_names.len != arg_count) {
@@ -206,13 +249,42 @@ pub fn MethodConfig(comptime Class: type) type {
             };
 
             const Callbacks = struct {
-                const method = @field(Class, decl_name);
+                const method = function;
                 const err_ctx: virtual_error.ErrorContext = .{
                     .class_name = @typeName(Class),
                     .method_name = name,
                 };
 
                 fn call(instance: ?*Class, args: []const *const Variant) gdzig.CallError!Variant {
+                    if (args.len > arg_count) return error.TooManyArguments;
+                    if (args.len < required) return error.TooFewArguments;
+                    if (comptime required != arg_count) {
+                        if (args.len != arg_count) return withDefaults(instance, args);
+                    }
+                    return decodeAndCall(instance, args);
+                }
+
+                /// Dynamic callers may pass only a prefix of the arguments; missing trailing arguments are filled in by position.
+                /// Full calls do not create temporary values, and the engine always provides all argument slots for ptrcall.
+                fn withDefaults(instance: ?*Class, args: []const *const Variant) gdzig.CallError!Variant {
+                    var all: [arg_count]*const Variant = undefined;
+                    @memcpy(all[0..args.len], args);
+                    if (comptime literals.len == 0) {
+                        @memcpy(all[args.len..], options.default_arguments[args.len - required ..]);
+                        return decodeAndCall(instance, &all);
+                    }
+                    var missing: [literals.len]Variant = undefined;
+                    inline for (literals, 0..) |literal, i| {
+                        if (required + i >= args.len) {
+                            missing[i] = boxedDefault(literal);
+                            all[required + i] = &missing[i];
+                        }
+                    }
+                    defer for (missing[args.len - required ..]) |item| item.deinit();
+                    return decodeAndCall(instance, &all);
+                }
+
+                fn decodeAndCall(instance: ?*Class, args: []const *const Variant) gdzig.CallError!Variant {
                     // Argument type checks and reverse cleanup are unrolled per argument, so the budget should grow with signature length.
                     @setEvalBranchQuota(2_000 + 512 * Args.len);
                     var call_args: std.meta.ArgsTuple(MethodType) = undefined;
@@ -229,19 +301,15 @@ pub fn MethodConfig(comptime Class: type) type {
                         };
                         inline for (arg_offset..Args.len) |i| {
                             const ArgType = Args[i].?;
-                            if (i - arg_offset < args.len) {
-                                call_args[i] = args[i - arg_offset].as(ArgType) orelse return error.InvalidArgument;
-                                initialized_arg_count += 1;
-                            }
+                            call_args[i] = args[i - arg_offset].as(ArgType) orelse return error.InvalidArgument;
+                            initialized_arg_count += 1;
                         }
                         return invokeAndBox(call_args);
                     }
 
                     inline for (arg_offset..Args.len) |i| {
                         const ArgType = Args[i].?;
-                        if (i - arg_offset < args.len) {
-                            call_args[i] = args[i - arg_offset].as(ArgType) orelse return error.InvalidArgument;
-                        }
+                        call_args[i] = args[i - arg_offset].as(ArgType) orelse return error.InvalidArgument;
                     }
                     return invokeAndBox(call_args);
                 }
@@ -335,6 +403,7 @@ pub fn MethodConfig(comptime Class: type) type {
                 .arg_class_resolvers = &arg_resolvers,
                 .argument_metadata = @constCast(&arg_metas),
                 .default_arguments = options.default_arguments,
+                .defaults = literals,
                 .arg_names = options.arg_names,
                 .call = Callbacks.call,
                 .ptr_call = Callbacks.ptrCall,
@@ -600,6 +669,13 @@ inline fn ptrToArg(comptime ArgType: type, p_arg: ?*const anyopaque) ?ArgType {
         return @as(ArgType, typed);
     }
     const slot = p_arg orelse return null;
+    // Use the same narrowing bounds as the Variant path, reject out-of-range values, and preserve the return slot initialized by the engine.
+    if (comptime @typeInfo(ArgType) == .int and @bitSizeOf(ArgType) < 64)
+        return std.math.cast(ArgType, ptrcall.readArg(i64, slot));
+    if (comptime ArgType == f32) {
+        const n = ptrcall.readArg(f64, slot);
+        if (std.math.isFinite(n) and @abs(n) > std.math.floatMax(f32)) return null;
+    }
     return ptrcall.readArg(ArgType, slot);
 }
 
@@ -651,11 +727,64 @@ inline fn releaseVarValue(comptime T: type, value: T) void {
     }
 }
 
-
 /// Godot passes the argument as the registered Dictionary type. Never cast the slot to a Zig union.
 fn readUnion(comptime T: type, arg: ?*const anyopaque) ?T {
     const slot = arg orelse return null;
     return tagged_union.decode(T, ptrcall.readArg(gdzig.builtin.Dictionary, slot));
+}
+
+test "single-precision and double-precision bindings use the same trailing default rules and complete call slots" {
+    const Sample = struct {
+        base: *gdzig.class.Node = undefined,
+        invocations: u32 = 0,
+        pub fn blend(self: *@This(), first: u8, weight: f32, extra: i32) f32 {
+            self.invocations += 1;
+            return @as(f32, @floatFromInt(@as(i64, first) + extra)) * weight;
+        }
+    };
+    const cfg = comptime MethodConfig(Sample).fromName("blend", "blend", .{
+        .defaults = Registry.auto_register.normalizeDefaults(.{ 0.5, 2 }),
+    });
+    var sample: Sample = .{};
+    const first = Variant.init(u8, 8);
+    const weight = Variant.init(f32, 2.0);
+    const invalid = Variant.init(i64, 256);
+    const full = try cfg.call.?(&sample, &.{ &first, &weight, &first });
+    const partial = try cfg.call.?(&sample, &.{ &first, &weight });
+    const short = try cfg.call.?(&sample, &.{&first});
+    try std.testing.expectEqual(32, full.as(f32).?);
+    try std.testing.expectEqual(20, partial.as(f32).?);
+    try std.testing.expectEqual(5, short.as(f32).?);
+    try std.testing.expectError(error.TooFewArguments, cfg.call.?(&sample, &.{}));
+    try std.testing.expectError(error.InvalidArgument, cfg.call.?(&sample, &.{&invalid}));
+    try std.testing.expectError(error.TooManyArguments, cfg.call.?(&sample, &.{ &first, &weight, &first, &first }));
+
+    // ptrcall has no argument count field. Provide complete wide slots; out-of-range arguments must not write output or execute the method.
+    var in: i64 = 8;
+    const multiplier: f64 = 3.0;
+    const extra: i64 = -1;
+    const slots = [_]*const anyopaque{ &in, &multiplier, &extra };
+    var out: f64 = -99;
+    cfg.ptr_call.?(&sample, &slots, &out);
+    try std.testing.expectEqual(21, out);
+    in = 256;
+    out = -99;
+    cfg.ptr_call.?(&sample, &slots, &out);
+    try std.testing.expectEqual(-99, out);
+    try std.testing.expectEqual(4, sample.invocations);
+}
+
+test "Variant defaults supplied through manual registration remain borrowed" {
+    const Sample = struct {
+        pub fn scale(x: i64, factor: i64) i64 {
+            return x * factor;
+        }
+    };
+    const raw = comptime Variant.init(i64, 7);
+    const cfg = comptime MethodConfig(Sample).fromName("scale", "scale", .{ .default_arguments = &.{&raw} });
+    const x: Variant = .init(i64, 6);
+    const result = try cfg.call.?(null, &.{&x});
+    try std.testing.expectEqual(42, result.as(i64).?);
 }
 
 test "argumentMetadataForType and sanitizeMetadataForApi distinguish required objects, nullable objects, and scalar widths" {
@@ -781,6 +910,8 @@ const Variant = gdzig.builtin.Variant;
 const tagged_union = @import("../builtin/tagged_union.zig");
 
 const ptrcall = @import("../class/ptrcall.zig");
+
+const default_arguments = @import("default_arguments.zig");
 
 const owned = @import("../owned.zig");
 

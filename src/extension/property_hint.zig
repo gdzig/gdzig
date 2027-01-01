@@ -583,10 +583,9 @@ pub const Hint = struct {
     /// Clickable Inspector button backed by a `Callable` property (`PROPERTY_HINT_TOOL_BUTTON`).
     pub fn toolButton(comptime text: []const u8, comptime icon: ?[]const u8) Hint {
         return comptime blk: {
-            // Godot uses the first ',' to separate the button text from the icon name.
-            if (std.mem.indexOfScalar(u8, text, ',') != null) {
-                @compileError("Hint.toolButton text must not contain ','");
-            }
+            // The engine reserves the first comma as the icon separator, so neither the label nor the icon may contain one.
+            if (!validButtonPart(text) or (icon != null and icon.?.len > 0 and !validButtonPart(icon.?)))
+                @compileError("Inspector button text or icon is empty, contains a separator, or is not valid UTF-8");
             const full = if (icon) |icon_name|
                 if (icon_name.len > 0) text ++ "," ++ icon_name else text
             else
@@ -885,17 +884,17 @@ fn isGodotColor(comptime T: type) bool {
     };
 }
 
-fn isGodotString(comptime T: type) bool {
+pub fn isGodotString(comptime T: type) bool {
     return comptime isExternNamed(T, "String") and
         (@hasDecl(T, "toUtf8Buf") or @hasDecl(T, "fromUtf8") or @hasDecl(T, "fromLatin1"));
 }
 
-fn isGodotStringName(comptime T: type) bool {
+pub fn isGodotStringName(comptime T: type) bool {
     return comptime isExternNamed(T, "StringName") and
         (@hasDecl(T, "fromComptimeLatin1") or @hasDecl(T, "fromString"));
 }
 
-fn isGodotNodePath(comptime T: type) bool {
+pub fn isGodotNodePath(comptime T: type) bool {
     return comptime isExternNamed(T, "NodePath") and
         (@hasDecl(T, "getNameCount") or @hasDecl(T, "fromString"));
 }
@@ -1034,6 +1033,16 @@ fn classInherits(comptime ClassType: type, comptime target_short_name: []const u
         },
         else => false,
     };
+}
+
+/// Default arguments use the same object inheritance rules; regular Zig optional pointers must not be treated as engine objects.
+pub fn isObjectPointer(comptime T: type) bool {
+    return isGodotClassPtrInheriting(T, "Object");
+}
+
+fn validButtonPart(comptime text: []const u8) bool {
+    return std.mem.trim(u8, text, " \t\n\r").len != 0 and
+        std.mem.indexOfAny(u8, text, ",\x00\n\r") == null and std.unicode.utf8ValidateSlice(text);
 }
 
 fn isGodotClassPtrInheriting(comptime T: type, comptime ancestor: []const u8) bool {
@@ -1520,11 +1529,32 @@ test "type compatibility checks enforce strict Godot whitelists while allowing v
             return false;
         }
     };
-    const Vector3 = extern struct { x: f32 = 0, y: f32 = 0, z: f32 = 0, };
-    const Quaternion = extern struct { x: f32 = 0, y: f32 = 0, z: f32 = 0, w: f32 = 1, };
-    const Color = extern struct { r: f32 = 0, g: f32 = 0, b: f32 = 0, a: f32 = 1, };
-    const FakeColor = struct { r: f32 = 0, g: f32 = 0, b: f32 = 0, a: f32 = 1, };
-    const UnrelatedStruct = struct { raw: usize = 0, };
+    const Vector3 = extern struct {
+        x: f32 = 0,
+        y: f32 = 0,
+        z: f32 = 0,
+    };
+    const Quaternion = extern struct {
+        x: f32 = 0,
+        y: f32 = 0,
+        z: f32 = 0,
+        w: f32 = 1,
+    };
+    const Color = extern struct {
+        r: f32 = 0,
+        g: f32 = 0,
+        b: f32 = 0,
+        a: f32 = 1,
+    };
+    const FakeColor = struct {
+        r: f32 = 0,
+        g: f32 = 0,
+        b: f32 = 0,
+        a: f32 = 1,
+    };
+    const UnrelatedStruct = struct {
+        raw: usize = 0,
+    };
     const OwnedString = struct {
         pub const OwnedPayload = String;
         inner: ?String = null,
@@ -1546,11 +1576,18 @@ test "type compatibility checks enforce strict Godot whitelists while allowing v
     const Node2d = opaque {
         pub const Base = Node;
     };
-    const CustomResource = struct { base: *Resource, };
-    const CustomNode = struct { base: *Node2d, };
+    const CustomResource = struct {
+        base: *Resource,
+    };
+    const CustomNode = struct {
+        base: *Node2d,
+    };
     const PlainOpaque = opaque {};
 
-    const MockFlags = packed struct(u32) { a: bool = false, _pad: u31 = 0, };
+    const MockFlags = packed struct(u32) {
+        a: bool = false,
+        _pad: u31 = 0,
+    };
     const MockEnum = enum(i32) { a = 0, b = 1 };
 
     // Range accepts numeric scalars and Array, rejects unrelated structs / bool / enum / pointers.
@@ -1639,8 +1676,12 @@ test "Ref(T) hint/class_name inference, api_name resolution, and compatibility b
     const Node = opaque {
         pub const Base = Object;
     };
-    const CustomResource = struct { base: *Resource, };
-    const NonGodotRef = struct { x: i32 = 0, };
+    const CustomResource = struct {
+        base: *Resource,
+    };
+    const NonGodotRef = struct {
+        x: i32 = 0,
+    };
 
     const MockRef = struct {
         fn Type(comptime T: type) type {
@@ -1713,6 +1754,5 @@ test "Ref(T) hint/class_name inference, api_name resolution, and compatibility b
     try std.testing.expect(!file("*.png").isCompatibleWithType(MockRef(Texture2d)));
     try std.testing.expect(custom(.resource_type, "Any").isCompatibleWithType(MockRef(RefCounted)));
 }
-
 
 const std = @import("std");

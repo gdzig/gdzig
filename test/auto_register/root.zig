@@ -2,8 +2,8 @@
 //! prefixes, comptime `PropertyHint` builders, declarative `godot_exports`
 //! metadata, and one-line `Registry.autoRegister` / `Class(T).autoRegister`.
 //!
-//! Note: All tests here run cleanly in both `.initialization` (default in
-//! `build.zig`) and `.deferred` startup modes without requiring `SceneTree`.
+//! Static call tests need to compile real GDScript, so they run after the scripting language is initialized.
+//! All other tests here run cleanly in both initialization and deferred startup modes without requiring SceneTree.
 
 pub fn register(r: *Registry) void {
     // 1. One-line registration for typed declarative Exports.
@@ -31,6 +31,7 @@ pub fn register(r: *Registry) void {
     // 3. One-line registration for plain classes without `godot_exports`.
     r.autoRegister(PlainAutoNode, {}, .auto);
     r.autoRegister(SignalWatcher, {}, .auto);
+    r.autoRegister(ActionProbe, {}, .auto);
 }
 
 fn ensureRegistered() void {
@@ -209,7 +210,9 @@ const AnonMixedNode = struct {
     manual_ref: gdzig.Ref(Texture2d) = .empty,
 
     pub const MANUAL_LIMIT: i64 = 77;
-    pub const MixedPinged = struct { code: i64, };
+    pub const MixedPinged = struct {
+        code: i64,
+    };
 
     pub const godot_exports = .{
         .properties = .{
@@ -416,6 +419,68 @@ fn soleArgName(methods: *Array, method_name: []const u8, buf: []u8) ![]const u8 
     }
     return error.TestUnexpectedResult;
 }
+
+/// Register separately so that button actions, properties, and default values do not interfere with existing grouping and accessor tests.
+const ActionProbe = struct {
+    base: *Node,
+    clicks: i64 = 0,
+
+    pub const godot_exports: Exports = .{
+        .properties = &.{
+            .toolButton("applyMark", .{ .text = "Apply mark", .icon = "Callable", .name = "mark_button" }),
+        },
+        .methods = .{
+            .mode = .explicit,
+            .include = &.{
+                .renamed("applyMark", "make_mark"),
+                .{
+                    .decl_name = "quote",
+                    .name = "quote_price",
+                    .arg_names = &.{ "units", "price", "promo", "label" },
+                    .defaults = Registry.auto_register.normalizeDefaults(.{ 7, true, "tea" }),
+                },
+                .withDefaults("measure", .{ 0.5, null }),
+                .withDefaults("names", .{ "market", "street/teahouse" }),
+                .withDefaults("staticPrice", .{3}),
+            },
+        },
+    };
+
+    pub fn create() !*ActionProbe {
+        const self = try allocator.create(ActionProbe);
+        self.* = .{ .base = Node.init() };
+        self.base.setInstance(ActionProbe, self);
+        return self;
+    }
+
+    pub fn destroy(self: *ActionProbe) void {
+        self.base.destroy();
+        allocator.destroy(self);
+    }
+
+    pub fn applyMark(self: *ActionProbe) void {
+        self.clicks += 1;
+    }
+
+    pub fn quote(_: *const ActionProbe, units: i64, price: i32, promo: bool, label: String) i64 {
+        const delta: i64 = if (promo) 1 else 0;
+        return if (label.eqlUtf8("tea")) units * price - delta else -1;
+    }
+
+    pub fn measure(_: *ActionProbe, scale: f32, target: ?*Node) f64 {
+        return if (target == null) scale else -1;
+    }
+
+    pub fn staticPrice(price: i64) i64 {
+        return price * 2;
+    }
+
+    pub fn names(_: *ActionProbe, name: StringName, path: NodePath) bool {
+        var text = String.fromStringName(name);
+        defer text.deinit();
+        return text.eqlUtf8("market") and path.getNameCount() == 2;
+    }
+};
 
 test "ClassDB reflects ordered property groups, subgroups, prefixes, hints, and usage flags" {
     ensureRegistered();
@@ -874,8 +939,6 @@ test "auto-discovered methods register cleanly while lifecycle, virtual, and exc
     }
 }
 
-
-
 test "arg_names are reported by ClassDB and unnamed methods keep placeholder parameter names" {
     ensureRegistered();
 
@@ -1014,6 +1077,137 @@ test "c.autoRegister mixes freely with manual Class(T) APIs and plain classes ne
     try testing.expectEqual(@as(i64, 5), res.as(i64).?);
 }
 
+test "ClassDB retains declarative defaults in their original order and dynamic calls can omit any trailing default arguments" {
+    ensureRegistered();
+    const probe = try ActionProbe.create();
+    defer probe.destroy();
+    const object = Object.upcast(probe);
+    var methods = ClassDb.classGetMethodList(.fromType(ActionProbe), .{ .no_inheritance = true });
+    defer methods.deinit();
+    var found: usize = 0;
+    for (0..@intCast(methods.size())) |i| {
+        const elem = methods.get(@intCast(i));
+        defer elem.deinit();
+        var method = elem.as(Dictionary) orelse continue;
+        defer method.deinit();
+        var buf: [64]u8 = undefined;
+        if (!std.mem.eql(u8, try dictText(&method, "name", &buf), "quote_price")) continue;
+        found += 1;
+        const raw = method.get(Variant.wrap(StringName, &.fromComptimeLatin1("default_args")), .{});
+        defer raw.deinit();
+        var args = raw.as(Array) orelse return error.MissingDefaults;
+        defer args.deinit();
+        try testing.expectEqual(3, args.size());
+        try testing.expectEqual(7, args.indexConst(0).as(i64).?);
+        try testing.expect(args.indexConst(1).as(bool).?);
+        var text = args.indexConst(2).as(String).?;
+        defer text.deinit();
+        try testing.expect(text.eqlUtf8("tea"));
+    }
+    try testing.expectEqual(1, found);
+    const name = StringName.fromComptimeLatin1("quote_price");
+    for (0..4) |_| {
+        const a = object.call(name, .{@as(i64, 4)});
+        defer a.deinit();
+        try testing.expectEqual(27, a.as(i64).?);
+        const b = object.call(name, .{ @as(i64, 4), @as(i64, 9) });
+        defer b.deinit();
+        try testing.expectEqual(35, b.as(i64).?);
+        const c = object.call(name, .{ @as(i64, 4), @as(i64, 9), false });
+        defer c.deinit();
+        try testing.expectEqual(36, c.as(i64).?);
+        var text = try String.fromUtf8("custom");
+        defer text.deinit();
+        const d = object.call(name, .{ @as(i64, 4), @as(i64, 9), false, text });
+        defer d.deinit();
+        try testing.expectEqual(-1, d.as(i64).?);
+    }
+    const result = object.call(.fromComptimeLatin1("measure"), .{});
+    defer result.deinit();
+    try testing.expectEqual(@as(f64, 0.5), result.as(f64).?);
+    const names = object.call(.fromComptimeLatin1("names"), .{});
+    defer names.deinit();
+    try testing.expect(names.as(bool).?);
+}
+
+test "GDScript compiler can fill in default arguments from ClassDB and call buttons directly" {
+    ensureRegistered();
+    const probe = try ActionProbe.create();
+    defer probe.destroy();
+    var script = gdzig.adoptRef(gdzig.class.GdScript.init());
+    defer script.deinit();
+    var source = try String.fromUtf8(
+        \\extends Node
+        \\func check_export(target: ActionProbe) -> bool:
+        \\    if target.quote_price(4) != 27 or target.quote_price(4, 9, false) != 36:
+        \\        return false
+        \\    if target.measure() != 0.5 or not target.names() or ActionProbe.static_price() != 6:
+        \\        return false
+        \\    var action: Callable = target.mark_button
+        \\    if not action.is_valid():
+        \\        return false
+        \\    action.call()
+        \\    return true
+    );
+    defer source.deinit();
+    script.get().setSourceCode(source);
+    try testing.expectEqual(gdzig.global.Error.ok, script.get().reload(.{}));
+    const host = Node.init();
+    defer host.destroy();
+    const script_var = Variant.init(*gdzig.class.GdScript, script.get());
+    defer script_var.deinit();
+    Object.upcast(host).setScript(script_var);
+    const result = host.call(.fromComptimeLatin1("check_export"), .{probe.base});
+    defer result.deinit();
+    try testing.expect(result.as(bool) orelse false);
+    try testing.expectEqual(1, probe.clicks);
+}
+
+test "dynamic adapter supplies defaults when the engine does not and rejects missing required, extra, and incorrectly typed arguments" {
+    ensureRegistered();
+    const probe = try ActionProbe.create();
+    defer probe.destroy();
+    const Method = gdzig.extension.testing.MethodConfig(ActionProbe);
+    const sig = comptime Method.fromName("quote_price", "quote", .{ .defaults = Registry.auto_register.normalizeDefaults(.{ 7, true, "tea" }) });
+    const units: Variant = .init(i64, 2);
+    defer units.deinit();
+    const answer = try sig.call.?(probe, &.{&units});
+    defer answer.deinit();
+    try testing.expectEqual(13, answer.as(i64).?);
+    try testing.expectError(error.TooFewArguments, sig.call.?(probe, &.{}));
+    try testing.expectError(error.TooManyArguments, sig.call.?(probe, &.{ &units, &units, &units, &units, &units }));
+    try testing.expectError(error.InvalidArgument, sig.call.?(probe, &.{ &units, &units, &units }));
+    const price = comptime Method.fromName("static_price", "staticPrice", .{ .defaults = Registry.auto_register.normalizeDefaults(.{3}) });
+    const total = try price.call.?(null, &.{});
+    defer total.deinit();
+    try testing.expectEqual(6, total.as(i64).?);
+}
+
+test "inspector buttons are editor-only, reading does not execute them, and clicking affects only the corresponding instance" {
+    ensureRegistered();
+    var props: [4]ReflectedProp = undefined;
+    const count = readPropertyList(ActionProbe, &props);
+    const button = props[findProp(props[0..count], "mark_button") orelse return error.NoButton];
+    try testing.expectEqual(@as(i64, @backingInt(PropertyHint.property_hint_tool_button)), button.hint);
+    try testing.expectEqualStrings("Apply mark,Callable", button.hintString());
+    try testing.expectEqual(@as(i64, 4), button.usage);
+    const a = try ActionProbe.create();
+    defer a.destroy();
+    const b = try ActionProbe.create();
+    defer b.destroy();
+    for ([_]*ActionProbe{ a, b, a }, 0..) |receiver, i| {
+        const value = Object.upcast(receiver).get(.fromComptimeLatin1("mark_button"));
+        defer value.deinit();
+        var click = value.as(Callable) orelse return error.NotCallable;
+        defer click.deinit();
+        try testing.expect(click.isValid());
+        try testing.expectEqual(i, @as(usize, @intCast(a.clicks + b.clicks)));
+        const ret = click.call(.{});
+        defer ret.deinit();
+    }
+    try testing.expectEqual(2, a.clicks);
+    try testing.expectEqual(1, b.clicks);
+}
 
 const std = @import("std");
 const testing = std.testing;

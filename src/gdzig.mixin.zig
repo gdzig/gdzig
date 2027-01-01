@@ -161,6 +161,8 @@ pub const Version = @import("common").Version;
 
 test {
     std.testing.refAllDecls(@This());
+    // The method adapter is inside a generic registration path; load it explicitly so its pure tests run with bindings of both precisions.
+    _ = @import("extension/method.zig");
 }
 
 const std = @import("std");

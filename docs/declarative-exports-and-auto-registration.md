@@ -157,6 +157,52 @@ pub const godot_exports = .{
 
 If a class does not declare `godot_exports`, calling `r.autoRegister(MyClass, userdata, options)` is still valid. In that case, eligible public bound methods are discovered and registered by default.
 
+### 4.2.1 Default arguments and inspector buttons
+
+Declare default arguments and inspector buttons in an extension class that implements `create` and `destroy`, and register the class with `Registry.autoRegister`. Clicking **Reset preview** calls `resetPreview` on the current object. Reading the button property only returns a `Callable`.
+
+```zig
+const Registry = gdzig.extension.Registry;
+preview_count: i32 = 0,
+
+pub const godot_exports: Registry.Exports = .{
+    .properties = &.{
+        .toolButton("resetPreview", .{ .text = "Reset preview", .icon = "Reload" }),
+    },
+    .methods = .{ .mode = .explicit, .include = &.{
+        .withDefaults("addPreview", .{ 1, true }),
+        .renamed("resetPreview", "reset_preview"),
+    } },
+};
+
+pub fn addPreview(self: *@This(), count: i32, enabled: bool) void {
+    if (enabled) self.preview_count += count;
+}
+
+pub fn resetPreview(self: *@This()) void {
+    self.preview_count = 0;
+}
+```
+
+`add_preview()` is equivalent to `add_preview(1, true)`, and `add_preview(3)` is equivalent to `add_preview(3, true)`. Default values are listed in declaration order and aligned to the final parameters; the instance receiver is not counted. To specify an alias and parameter names as well, replace the `.withDefaults` entry above with:
+
+```zig
+.{
+    .decl_name = "addPreview",
+    .name = "preview",
+    .arg_names = &.{ "count", "enabled" },
+    .defaults = Registry.auto_register.normalizeDefaults(.{true}),
+},
+```
+
+In this case, only `enabled` can be omitted. Supported values are booleans, integers within Godot's signed integer range, enum values, finite floating-point numbers, UTF-8 text, and `null` for optional objects. Text is converted to `String`, `StringName`, or `NodePath` according to the parameter type. Types, argument counts, and numeric ranges are checked at compile time. Manually registered `default_arguments` still accept borrowed Variant pointers and cannot be combined with `defaults` on the same method.
+
+A button target must be a public instance method that accepts only `*Self` or `*const Self` and returns `void` or an error union containing `void`. The icon is optional. Neither the label nor the icon name may contain a comma. The default property name is the final method name followed by `_button`, and can be overridden with `.name`. Anonymous declarations use `.tool_button` to specify the target method.
+
+Buttons appear in the inspector group in which they are declared, are visible only in the editor, and are not serialized. Explicit mode automatically registers button targets, and multiple buttons with different property names can share an action. Button methods are responsible for managing undo and redo.
+
+Run `zig build test-exports-unit` to check declarations and expected compilation errors. Run `zig build test-auto_register -Dgodot-path=<godot-path>` with bindings matching the engine precision to check ClassDB registration, GDScript calls, and button behavior.
+
 ### 4.3 Compile-time checks
 
 `auto_register.zig` checks metadata strictly at compile time, so spelling or contract errors are located during compilation:
