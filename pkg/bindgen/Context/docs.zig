@@ -234,7 +234,17 @@ pub const Options = struct {
     verbosity: Config.Verbosity = .verbose,
 };
 
+/// Generate Markdown from the complete BBCode first, then take the first line of description, so a tag or a multibyte character is not cut in half.
+/// A description that starts with example code has no separate summary, and no standalone code fence is emitted.
+fn summary(markdown: []const u8) []const u8 {
+    const body = std.mem.trim(u8, markdown, " \t\r\n");
+    const line = std.mem.sliceTo(body, '\n');
+    if (std.mem.startsWith(u8, line, "```")) return "";
+    return std.mem.trimEnd(u8, line, " \t\r");
+}
+
 pub fn convertDocsToMarkdown(allocator: Allocator, input: []const u8, ctx: *const Context, options: Options) ![]const u8 {
+    if (ctx.config.documentation == .none) return "";
     var doc_ctx = DocumentContext.init(ctx, options.current_class, ctx.symbol_lookup, .{
         .base_url = "https://gdzig.github.io/gdzig/",
         .verbosity = options.verbosity,
@@ -260,6 +270,10 @@ pub fn convertDocsToMarkdown(allocator: Allocator, input: []const u8, ctx: *cons
         .convert_tab_size = convert_tab_size,
     });
 
+    if (ctx.config.documentation == .brief) {
+        defer output.deinit();
+        return allocator.dupe(u8, summary(output.written()));
+    }
     return output.toOwnedSlice();
 }
 
@@ -305,6 +319,23 @@ const verbatim_tags = &[_][]const u8{
 };
 
 const logger = std.log.scoped(.docs);
+
+test "the summary keeps only one complete line, and omitted mode skips engine descriptions" {
+    try testing.expectEqualStrings("Node [description](target).", summary("\nNode [description](target).\r\nExample"));
+    try testing.expectEqualStrings("", summary("```zig\nunsafe();\n```"));
+    var ctx: Context = undefined;
+    ctx.symbol_lookup = .empty;
+    ctx.config.documentation = .none;
+    try testing.expectEqualStrings("", try convertDocsToMarkdown(testing.allocator, "Hidden paragraph", &ctx, .{}));
+    ctx.config.documentation = .brief;
+    const brief = try convertDocsToMarkdown(testing.allocator, "Description.\n\nSecond paragraph.", &ctx, .{});
+    defer testing.allocator.free(brief);
+    try testing.expectEqualStrings("Description.", brief);
+    ctx.config.documentation = .full;
+    const full = try convertDocsToMarkdown(testing.allocator, "Description.\n\nSecond paragraph.", &ctx, .{});
+    defer testing.allocator.free(full);
+    try testing.expect(std.mem.indexOf(u8, full, "Second paragraph.") != null);
+}
 
 const std = @import("std");
 const testing = std.testing;

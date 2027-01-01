@@ -36,6 +36,8 @@ functions: StringArrayHashMap(Function) = .empty,
 properties: StringArrayHashMap(Property) = .empty,
 /// Signals exported by this class
 signals: StringArrayHashMap(Signal) = .empty,
+/// Own declarations come first. Trailing signals borrow the base class parameter list and docs, and live with the same Context.
+inherited_signals: usize = 0,
 
 /// Imports required by this class
 imports: Imports = .empty,
@@ -46,18 +48,14 @@ pub fn fromApi(allocator: Allocator, api: GodotApi.Class, ctx: *const Context) !
     var self: Class = .{};
 
     // Documentation
-    self.doc = if (api.description) |desc|
-        try docs.convertDocsToMarkdown(allocator, desc, ctx, .{
-            .current_class = api.name,
-            .verbosity = ctx.config.verbosity,
-        })
-    else if (api.brief_description) |desc|
-        try docs.convertDocsToMarkdown(allocator, desc, ctx, .{
-            .current_class = api.name,
-            .verbosity = ctx.config.verbosity,
-        })
+    const description = if (ctx.config.documentation == .brief)
+        api.brief_description orelse api.description
     else
-        null;
+        api.description orelse api.brief_description;
+    self.doc = if (description) |desc| try docs.convertDocsToMarkdown(allocator, desc, ctx, .{
+        .current_class = api.name,
+        .verbosity = ctx.config.verbosity,
+    }) else null;
 
     // Name
     self.name = try casez.allocConvert(allocator, gdzig_case.type, api.name);
@@ -117,6 +115,8 @@ pub fn fromApi(allocator: Allocator, api: GodotApi.Class, ctx: *const Context) !
         try self.recordMixinNames(allocator, base.mixin_names.keys());
         // Copy the parent class functions
         for (base.functions.values()) |*function| {
+            // A method redeclared by a derived class has its own receiver and binding hash, and should take precedence over an inherited entry.
+            if (self.functions.contains(function.name_api)) continue;
             var inherited: Function = function.*;
 
             // Update the self type to this class
@@ -151,12 +151,16 @@ pub fn fromApi(allocator: Allocator, api: GodotApi.Class, ctx: *const Context) !
         try self.properties.put(allocator, property.name, try Property.fromClass(allocator, self.name, property, self.is_singleton, ctx));
     }
 
-    // Signals
-    var signals = try getAllSignalsIncludingInherits(ctx.rawAllocator(), api, ctx);
-    defer signals.deinit(ctx.rawAllocator());
-
-    for (signals.items) |signal| {
+    // Base classes are built before derived classes. Parse only signals declared by this class, and inherited entries reuse already converted parameters and docs.
+    for (api.signals orelse &.{}) |signal| {
         try self.signals.put(allocator, signal.name, try Signal.fromClass(allocator, api.name, signal, ctx));
+    }
+    if (self.getBasePtr(ctx)) |base| {
+        for (base.signals.values()) |sig| {
+            if (self.signals.contains(sig.name_api)) continue;
+            try self.signals.put(allocator, sig.name_api, sig);
+            self.inherited_signals += 1;
+        }
     }
 
     try self.loadMixinIfExists(allocator, ctx.config.io, ctx.config.input);
@@ -194,23 +198,6 @@ fn recordMixinNames(self: *Class, allocator: Allocator, names: []const []const u
     }
 }
 
-fn getAllSignalsIncludingInherits(allocator: Allocator, api: GodotApi.Class, ctx: *const Context) !ArrayList(GodotApi.Class.Signal) {
-    var signals: ArrayList(GodotApi.Class.Signal) = .empty;
-
-    var current_class: ?GodotApi.Class = api;
-    while (current_class) |api_class| {
-        try signals.appendSlice(allocator, api_class.signals orelse &.{});
-
-        if (ctx.api.findClass(api_class.inherits)) |child_class| {
-            current_class = child_class;
-        } else {
-            current_class = null;
-        }
-    }
-
-    return signals;
-}
-
 pub fn deinit(self: *Class, allocator: Allocator) void {
     if (self.doc) |doc| allocator.free(doc);
     allocator.free(self.module);
@@ -242,7 +229,7 @@ pub fn deinit(self: *Class, allocator: Allocator) void {
     }
     self.properties.deinit(allocator);
 
-    for (self.signals.values()) |*signal| {
+    for (self.signals.values()[0 .. self.signals.count() - self.inherited_signals]) |*signal| {
         signal.deinit(allocator);
     }
     self.signals.deinit(allocator);
@@ -287,7 +274,6 @@ pub fn hasCollision(self: *const Class, name: []const u8) bool {
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const StringArrayHashMap = std.array_hash_map.String;
-const ArrayList = std.ArrayList;
 
 const casez = @import("casez");
 
