@@ -125,6 +125,17 @@ pub fn build(b: *Build) !void {
     test_step.dependOn(&run_tests_singleton.step);
     b.step("test-singleton", "Run singleton-owner lookup tests").dependOn(&run_tests_singleton.step);
 
+    const tests_thread_log = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/extension/thread_log.zig"),
+            .target = b.graph.host,
+            .optimize = optimize,
+        }),
+    });
+    const run_tests_thread_log = b.addRunArtifact(tests_thread_log);
+    test_step.dependOn(&run_tests_thread_log.step);
+    b.step("test-thread-log-unit", "Run cross-thread logging standalone unit tests").dependOn(&run_tests_thread_log.step);
+
     const bindings = bindgen.run(b, bindgen_exe, .{
         .headers = headers,
         .compatibility = selection.manifest,
