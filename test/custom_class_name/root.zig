@@ -10,8 +10,7 @@ pub fn register(r: *gdzig.extension.Registry) void {
     registry = r;
 
     const widget = r.createClass(Widget, {}, .{ .name = "CustomWidget" });
-    widget.addMethod("get_value", .auto);
-    widget.addMethod("set_value", .auto);
+    // Automatic properties also register getValue and setValue as methods, so they are not bound twice.
     widget.addProperty("value", .auto);
     widget.addSignal(ValueChanged);
     widget.addEnum(State);

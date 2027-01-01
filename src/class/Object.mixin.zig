@@ -1,11 +1,12 @@
 // @mixin start
 
+/// Exact Godot ClassDB API name for this engine class (for example `"GPUParticles3D"` for `GpuParticles3d`).
+pub const api_name: [:0]const u8 = self_name;
+
 /// Immediately destroys the object. Prefer `queueFree` in most situations.
 pub fn destroy(self: *Self) void {
-    if (DestroyInstanceBinding.get(Object.upcast(self))) |destroy_meta| {
-        if (destroy_meta.engine_destroying) return;
-        destroy_meta.user_destroying = true;
-    }
+    var guard = hot_reload.DestroyGuard.beginUserDestroy(Object.upcast(self)) orelse return;
+    defer guard.end();
     raw.objectDestroy(self.ptr());
 }
 
@@ -68,8 +69,9 @@ pub fn downcast(value: anytype) ?*Self {
         value orelse return null
     else
         value;
+    if (comptime T == Self) return source;
     const source_object: *Object = .upcast(source);
-    const tag = raw.classdbGetClassTag(@ptrCast(&StringName.fromComptimeLatin1(self_name)));
+    const tag = class.classTagByApiName(Self, self_name);
     const result = raw.objectCastTo(source_object.ptr(), tag) orelse return null;
     if (comptime class.isOpaqueClass(Self)) {
         return @ptrCast(@alignCast(result));
@@ -94,11 +96,31 @@ pub fn setInstance(self: *Self, comptime T: type, instance_: *T) void {
     comptime std.debug.assert(class.isA(Self, T));
     comptime std.debug.assert(class.isStructClass(T));
 
-    const token = comptime instance_binding.typeToken(T);
     const class_name: StringName = gdzig.extension.className(T);
 
     raw.objectSetInstance(@ptrCast(self), @ptrCast(&class_name), @ptrCast(instance_));
-    raw.objectSetInstanceBinding(@ptrCast(self), token, @ptrCast(instance_), &struct {
+    self.setInstanceBindingOnly(T, instance_);
+    gdzig.extension.onInstanceBound(T);
+}
+
+/// Attaches the per-type instance binding without calling `object_set_instance`.
+///
+/// Used by hot-reload `recreate_instance_func`, where Godot assigns the
+/// extension instance pointer directly from the callback return value.
+///
+/// Godot's `object_set_instance_binding` only populates slot 0 when the object
+/// has no existing binding array. If a previous binding was freed or another
+/// extension already attached a binding, fall back to `object_get_instance_binding`
+/// with a thread-local handoff into `create_callback`, which always appends a
+/// new binding entry.
+pub fn setInstanceBindingOnly(self: *Self, comptime T: type, instance_: *T) void {
+    comptime std.debug.assert(class.isA(Self, T));
+    comptime std.debug.assert(class.isStructClass(T));
+
+    const token = comptime instance_binding.typeToken(T);
+    const Binding = struct {
+        threadlocal var pending: ?*anyopaque = null;
+
         const callbacks = c.GDExtensionInstanceBindingCallbacks{
             .create_callback = create_callback,
             .free_callback = free_callback,
@@ -106,7 +128,9 @@ pub fn setInstance(self: *Self, comptime T: type, instance_: *T) void {
         };
 
         fn create_callback(_: ?*anyopaque, _: ?*anyopaque) callconv(.c) ?*anyopaque {
-            return null;
+            const value = pending;
+            pending = null;
+            return value;
         }
 
         fn free_callback(_: ?*anyopaque, _: ?*anyopaque, _: ?*anyopaque) callconv(.c) void {}
@@ -114,11 +138,18 @@ pub fn setInstance(self: *Self, comptime T: type, instance_: *T) void {
         fn reference_callback(_: ?*anyopaque, _: ?*anyopaque, _: c.GDExtensionBool) callconv(.c) c.GDExtensionBool {
             return 1;
         }
-    }.callbacks);
+    };
+
+    raw.objectSetInstanceBinding(@ptrCast(self), token, @ptrCast(instance_), &Binding.callbacks);
+    if (raw.objectGetInstanceBinding(@ptrCast(self), token, null) == null) {
+        Binding.pending = @ptrCast(instance_);
+        defer Binding.pending = null;
+        _ = raw.objectGetInstanceBinding(@ptrCast(self), token, &Binding.callbacks);
+    }
 }
 
 /// Returns the registered instance of extension class T, or null if no binding exists.
-pub fn asInstance(self: *Self, comptime T: type) ?*T {
+pub inline fn asInstance(self: *Self, comptime T: type) ?*T {
     comptime std.debug.assert(class.isA(Self, T));
     comptime std.debug.assert(class.isStructClass(T));
 
@@ -142,33 +173,45 @@ pub fn disconnect(self: *Self, comptime S: type, callable: Callable) void {
     self.disconnectRaw(signal_name, callable);
 }
 
-/// Emits a signal. Guarantees no allocations when calling across the FFI. Passing Transform2D, AABB, Basis, Transform3D, or Projection is a compile error; use the Alloc variant.
+/// Emits a signal. Guarantees no allocations when calling across the FFI. Passing a `Packed*Array` or tagged `union` is a compile error; use `emitAlloc` instead.
 pub fn emit(self: *Self, comptime SignalType: type, signal: AssertNonAllocating(SignalType)) EmitError!void {
     const signal_name: StringName = .fromSignal(SignalType);
     const fields = meta.structFields(SignalType);
     var args: [fields.len]Variant = undefined;
     inline for (fields, 0..) |field, i| {
-        args[i] = Variant.init(field.type, @field(signal, field.name));
+        args[i] = wrapSignalField(field.type, &@field(signal, field.name));
     }
-    // No defer needed - non-allocating types don't need cleanup
+    // Wrapped Variants borrow from `signal` for the duration of `emitImpl` —
+    // zero FFI constructors/destructors and no Variant heap or refcount leaks.
     return emitImpl(self, signal_name, args);
 }
 
-/// Emits a signal. Will necessarily allocate when calling across the FFI with Transform2d, Aabb, Basis, Transform3d, or Projection.
+/// Emits a signal, allowing types that require Variant heap allocation (`Packed*Array`, tagged `union`).
 pub fn emitAlloc(self: *Self, comptime SignalType: type, signal: SignalType) EmitError!void {
     const signal_name: StringName = .fromSignal(SignalType);
     const fields = meta.structFields(SignalType);
     var args: [fields.len]Variant = undefined;
     inline for (fields, 0..) |field, i| {
-        args[i] = Variant.init(field.type, @field(signal, field.name));
+        if (comptime allocatesAsVariant(field.type)) {
+            args[i] = Variant.init(field.type, @field(signal, field.name));
+        } else {
+            args[i] = wrapSignalField(field.type, &@field(signal, field.name));
+        }
     }
     defer inline for (&args, fields) |*arg, field| {
-        if (allocatesAsVariant(field.type)) arg.deinit();
+        if (comptime allocatesAsVariant(field.type)) arg.deinit();
     };
     return emitImpl(self, signal_name, args);
 }
 
-fn emitImpl(self: *Self, signal_name: StringName, args: anytype) EmitError!void {
+inline fn wrapSignalField(comptime T: type, field_ptr: *const T) Variant {
+    if (comptime @typeInfo(T) == .pointer and !class.isClassPtr(T)) {
+        return Variant.wrap(std.meta.Child(T), field_ptr.*);
+    }
+    return Variant.wrap(T, field_ptr);
+}
+
+inline fn emitImpl(self: *Self, signal_name: StringName, args: anytype) EmitError!void {
     switch (self.emitRaw(signal_name, args)) {
         .ok => {},
         .err_unavailable => {
@@ -200,7 +243,7 @@ const ConnectError = gdzig.ConnectError;
 const EmitError = gdzig.EmitError;
 const class = gdzig.class;
 
-const DestroyInstanceBinding = gdzig.extension.DestroyInstanceBinding;
+const hot_reload = gdzig.extension.hot_reload;
 const meta = @import("../meta.zig");
 
 const singleton = @import("../compat/singleton.zig");

@@ -150,7 +150,7 @@ Representative future topics:
 - How GDZig maps Zig concepts to Godot concepts.
 - Why generated API docs remain separate from human-written docs.
 
-The existing `doc/memory.md` conceptually belongs in this future explanation area. Do not migrate or rewrite it as part of this ticket.
+The existing `docs/memory.md` conceptually belongs in this future explanation area. Do not migrate or rewrite it as part of this ticket.
 
 ### Reference
 
@@ -303,7 +303,7 @@ This ticket does not include:
 - Test automation.
 - CI changes.
 - Deployment changes.
-- Content migration from `doc/`.
+- Content migration of `docs/memory.md`.
 - Starlight search integration for generated API docs.
 - Versioned documentation.
 - Custom domains.

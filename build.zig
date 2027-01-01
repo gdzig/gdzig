@@ -7,6 +7,7 @@ pub fn build(b: *Build) !void {
     const optimize = b.standardOptimizeOption(.{});
     const precision = b.option([]const u8, "precision", "Floating point precision, either `float` or `double` [default: `float`]") orelse "float";
     const architecture = b.option([]const u8, "arch", "32") orelse "64";
+    const binding_docs = b.option(bindgen.Documentation, "binding-docs", "Generated API docs: brief summary (default), full text, or none to omit engine descriptions") orelse .brief;
     const godot_path = b.option([]const u8, "godot-path", "Path to a Godot executable");
     const minimum_text = b.option([]const u8, "godot_compatibility_minimum", "Stable minimum Godot version: major.minor[.patch]; uncached releases download on demand");
 
@@ -85,6 +86,22 @@ pub fn build(b: *Build) !void {
         .casez = casez.module("casez"),
     });
 
+    // The extractor always runs on the build host, so cross compilation does not pull the parser into the extension.
+    const docs_module = b.createModule(.{
+        .root_source_file = b.path("pkg/editor_docs.zig"),
+        .target = b.graph.host,
+        .optimize = .debug,
+        .imports = &.{
+            .{ .name = "casez", .module = casez.module("casez") },
+            .{ .name = "common", .module = common.build(b, .{ .target = b.graph.host, .casez = casez.module("casez") }) },
+        },
+    });
+    const docs_tool = b.addExecutable(.{ .name = "gdzig-editor-docs", .root_module = docs_module });
+    b.addNamedLazyPath("editor_docs_tool", docs_tool.getEmittedBin());
+    const docs_tests = b.addRunArtifact(b.addTest(.{ .root_module = docs_module }));
+    test_step.dependOn(&docs_tests.step);
+    b.step("test-editor-docs-xml", "Test editor XML documentation generation").dependOn(&docs_tests.step);
+
     //
     // Bindgen
     //
@@ -125,7 +142,41 @@ pub fn build(b: *Build) !void {
     test_step.dependOn(&run_tests_singleton.step);
     b.step("test-singleton", "Run singleton-owner lookup tests").dependOn(&run_tests_singleton.step);
 
+    const tests_hot_reload_unit = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/extension/hot_reload.zig"),
+            .target = b.graph.host,
+            .optimize = optimize,
+        }),
+    });
+    const run_tests_hot_reload_unit = b.addRunArtifact(tests_hot_reload_unit);
+    test_step.dependOn(&run_tests_hot_reload_unit.step);
+    b.step("test-hot-reload-unit", "Run hot reload standalone unit tests").dependOn(&run_tests_hot_reload_unit.step);
+
+    const tests_owned_unit = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/owned.zig"),
+            .target = b.graph.host,
+            .optimize = optimize,
+        }),
+    });
+    const run_tests_owned_unit = b.addRunArtifact(tests_owned_unit);
+    test_step.dependOn(&run_tests_owned_unit.step);
+    b.step("test-owned-unit", "Run memory ownership standalone unit tests").dependOn(&run_tests_owned_unit.step);
+
+    const tests_virtual_error_unit = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/extension/virtual_error.zig"),
+            .target = b.graph.host,
+            .optimize = optimize,
+        }),
+    });
+    const run_tests_virtual_error_unit = b.addRunArtifact(tests_virtual_error_unit);
+    test_step.dependOn(&run_tests_virtual_error_unit.step);
+    b.step("test-virtual-error-unit", "Run virtual error standalone unit tests").dependOn(&run_tests_virtual_error_unit.step);
+
     const bindings = bindgen.run(b, bindgen_exe, .{
+        .documentation = binding_docs,
         .headers = headers,
         .compatibility = selection.manifest,
         .precision = precision,
@@ -185,6 +236,77 @@ pub fn build(b: *Build) !void {
         tests_common_run = b.addRunArtifact(tests_common);
         b.step("test-gdzig", "Run gdzig module unit tests").dependOn(&tests_gdzig_run.?.step);
         b.step("test-common", "Run common module unit tests").dependOn(&tests_common_run.?.step);
+
+        // The standalone async scheduler unit tests use manual ticks and do not need the Godot main loop.
+        // A separate module lets fixed slots, handle generations, and combined waits be checked quickly outside the extension.
+        const tests_async_unit = b.addTest(.{
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("src/extension/async.zig"),
+                .target = target,
+                .optimize = optimize,
+                .imports = &.{.{ .name = "gdzig", .module = gdzig_mod }},
+            }),
+        });
+        const run_tests_async_unit = b.addRunArtifact(tests_async_unit);
+        test_step.dependOn(&run_tests_async_unit.step);
+        b.step("test-async-unit", "Run standalone unit tests for the async coroutine engine").dependOn(&run_tests_async_unit.step);
+
+        const bench_exe = b.addExecutable(.{
+            .name = "gdzig-bench",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("bench/main.zig"),
+                .target = target,
+                .optimize = optimize,
+                .imports = &.{.{ .name = "gdzig", .module = gdzig_mod }},
+            }),
+        });
+        const run_bench = b.addRunArtifact(bench_exe);
+        b.step("bench", "Run pure-Zig gdzig hot-path microbenchmarks").dependOn(&run_bench.step);
+
+        // Drive the public scheduler directly without loading Godot, so two executable builds can be retested alternately on the same machine.
+        const wait_bench = b.addExecutable(.{
+            .name = "gdzig-bench-async-wait",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("bench/async_wait.zig"),
+                .target = target,
+                .optimize = optimize,
+                .imports = &.{.{ .name = "gdzig", .module = gdzig_mod }},
+            }),
+        });
+        const run_wait_bench = b.addRunArtifact(wait_bench);
+        b.step("bench-async-wait", "Measure sparse, dense, and cross-clock waits in the coroutine scheduler").dependOn(&run_wait_bench.step);
+
+        // Load real engine dictionaries from a standalone test project. Timing excludes Godot startup and extension loading.
+        // The microbenchmark runs only when this target is requested explicitly. Regular tests do not write measurement data.
+        const codec_options = b.addOptions();
+        const codec_root = try compat.root(b).root_dir.handle.realPathFileAlloc(b.graph.io, ".", b.allocator);
+        codec_options.addOption([]const u8, "output", b.fmt("{s}/zig-out/variant_codec.tsv", .{codec_root}));
+        const codec_bench = api.addTestImpl(b, .{ .b = b, .dep = null }, .{
+            .name = "variant_codec",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("bench/variant_codec.zig"),
+                .target = target,
+                .optimize = optimize,
+                .imports = &.{.{ .name = "bench_options", .module = codec_options.createModule() }},
+            }),
+            .target = target,
+            .optimize = optimize,
+        });
+        b.step("bench-variant-codec", "Benchmark tagged-union codec and write results to zig-out/variant_codec.tsv").dependOn(&codec_bench.step);
+
+        // The compile benchmark only produces object files. It does not link or load the engine. Use --summary all to see
+        // binding generation and consumer compile time plus peak memory. This target is independent of regular builds and tests.
+        const compile_bench = b.addObject(.{
+            .name = "gdzig-compile-bindings",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("bench/compile_bindings.zig"),
+                .target = target,
+                .optimize = optimize,
+                .imports = &.{.{ .name = "gdzig", .module = gdzig_mod }},
+            }),
+        });
+        _ = compile_bench.getEmittedBin();
+        b.step("bench-compile-bindings", "Compile every engine class and node inheritance call without running the engine").dependOn(&compile_bench.step);
 
         compatibility_minimum_tests.add(b, gdzig_mod, target, optimize, godot_exe, minimum_text, snapshot);
 
@@ -266,9 +388,35 @@ pub fn build(b: *Build) !void {
                 test_mod.addImport("fixture_options", fixture_options.createModule());
             }
 
+            if (std.mem.eql(u8, entry.name, "editor_docs")) {
+                const xml = api.addEditorDocsImpl(b, .{ .b = b, .dep = null }, .{
+                    .source = b.path("test/editor_docs/root.zig"),
+                    .class_name = "DocumentedNode",
+                    .inherits = "Node",
+                });
+                test_mod.addAnonymousImport("class.xml", .{ .root_source_file = xml });
+                // The same test also runs during real editor initialization, covering the successful load path.
+                const editor_run = api.addTestImpl(b, .{ .b = b, .dep = null }, .{
+                    .name = "editor_docs_tools",
+                    .initialization_level = .editor,
+                    .root_module = test_mod,
+                    .target = target,
+                    .optimize = optimize,
+                });
+                test_step.dependOn(&editor_run.step);
+                b.step("test-editor_docs_tools", "Load class documentation in a headless editor").dependOn(&editor_run.step);
+            }
+
+            const needs_deferred = std.mem.eql(u8, entry.name, "compat") or
+                std.mem.eql(u8, entry.name, "onready") or
+                std.mem.eql(u8, entry.name, "hot_reload") or
+                std.mem.eql(u8, entry.name, "async") or
+                std.mem.eql(u8, entry.name, "object_ptrcall") or
+                std.mem.eql(u8, entry.name, "virtual_errors");
             const run_test = api.addTestImpl(b, .{ .b = b, .dep = null }, .{
                 .name = b.dupe(entry.name),
-                .startup = if (std.mem.eql(u8, entry.name, "compat")) .deferred else .initialization,
+                // Cases that compile real GDScript, and scene callbacks, must wait until the script language and main loop are ready.
+                .startup = if (needs_deferred) .deferred else .initialization,
                 .root_module = test_mod,
                 .target = target,
                 .optimize = optimize,
@@ -321,6 +469,8 @@ const builtin = @import("builtin");
 
 const api = @import("build/api.zig");
 pub const addExtension = api.addExtension;
+pub const addEditorDocs = api.addEditorDocs;
+pub const EditorDocsOptions = api.EditorDocsOptions;
 pub const addTest = api.addTest;
 pub const Extension = api.Extension;
 pub const ExtensionOptions = api.ExtensionOptions;

@@ -58,6 +58,9 @@ test "Variant return from bound method holds a reference to borrowed RefCounted"
 }
 
 test "varcall releases borrowed builtin arguments" {
+    // Each case runs in a new Godot process, and the class must be registered before an instance is bound.
+    ensureRegistered();
+
     const node: *RefReturnNode = try .create();
     defer node.base.destroy();
 
@@ -164,6 +167,53 @@ test "varcall adopts a builtin return value" {
 
     try testing.expect(object.unreference());
     object.destroy();
+}
+
+test "ptrcall releases previous builtin in return slot and discards null-return builtins" {
+    const Returner = struct {
+        payload: *RefCounted,
+
+        pub fn makeArray(self: *@This()) Array {
+            var array = Array.init();
+            const boxed = Variant.init(*RefCounted, self.payload);
+            defer boxed.deinit();
+            array.append(boxed);
+            return array;
+        }
+    };
+
+    const prev_obj = RefCounted.init();
+    const next_obj = RefCounted.init();
+    try testing.expectEqual(@as(i32, 1), prev_obj.getReferenceCount());
+    try testing.expectEqual(@as(i32, 1), next_obj.getReferenceCount());
+
+    var returner: Returner = .{ .payload = next_obj };
+    const config = gdzig.extension.testing.MethodConfig(Returner).fromName("make_array", "makeArray", .{});
+
+    // 1) Pre-initialized return slot holding `prev_obj` must be destroyed when overwritten.
+    var slot = Array.init();
+    {
+        const boxed = Variant.init(*RefCounted, prev_obj);
+        defer boxed.deinit();
+        slot.append(boxed);
+    }
+    try testing.expectEqual(@as(i32, 2), prev_obj.getReferenceCount());
+
+    config.ptr_call.?(&returner, null, @ptrCast(&slot));
+    try testing.expectEqual(@as(i32, 1), prev_obj.getReferenceCount());
+    try testing.expectEqual(@as(i32, 2), next_obj.getReferenceCount());
+
+    slot.deinit();
+    try testing.expectEqual(@as(i32, 1), next_obj.getReferenceCount());
+
+    // 2) Discarding return value (ret == null) must destroy the returned builtin.
+    config.ptr_call.?(&returner, null, null);
+    try testing.expectEqual(@as(i32, 1), next_obj.getReferenceCount());
+
+    try testing.expect(prev_obj.unreference());
+    prev_obj.destroy();
+    try testing.expect(next_obj.unreference());
+    next_obj.destroy();
 }
 
 const std = @import("std");

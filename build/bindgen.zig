@@ -71,7 +71,11 @@ pub fn build(b: *Build, options: BuildOptions) *Build.Step.Compile {
     });
 }
 
+/// Controls only generated engine API descriptions. Handwritten mixins and editor class docs are kept separately.
+pub const Documentation = enum { brief, full, none };
+
 pub const RunOptions = struct {
+    documentation: Documentation = .brief,
     headers: Build.LazyPath,
     compatibility: Build.LazyPath,
     precision: []const u8 = "float",
@@ -95,6 +99,7 @@ pub fn run(b: *Build, exe: *Build.Step.Compile, options: RunOptions) Build.LazyP
     const bindings_output = cmd.addPrefixedOutputDirectoryArg("--output=", "bindings");
     cmd.addArg(b.fmt("--precision={s}", .{options.precision}));
     cmd.addArg(b.fmt("--architecture={s}", .{options.architecture}));
+    cmd.addArg(b.fmt("--binding-docs={s}", .{@tagName(options.documentation)}));
     cmd.addArg(b.fmt("--verbosity={s}", .{if (b.graph.verbose) "verbose" else "quiet"}));
     if (options.godot_compatibility_minimum) |minimum| {
         cmd.addArg(b.fmt("--godot-compatibility-minimum={d}.{d}.{d}", .{

@@ -1,3 +1,58 @@
+pub const ClassNameResolver = *const fn () StringName;
+
+/// Infers GDExtension method argument or return metadata from a Zig type.
+///
+/// Non-optional Godot class pointers (`*Node`, `*Resource`, `*MyClass`) emit
+/// `.object_is_required` (Godot 4.6+), while nullable pointers (`?*Node`) and
+/// `gdzig.Ref(T)` stay `.none`. Integer and floating-point scalars report their
+/// exact width.
+pub fn argumentMetadataForType(comptime T: type) classdb.MethodArgumentMetadata {
+    if (comptime class.isNullableClassPtr(T) or owned.isRef(T)) return .none;
+    if (comptime class.isRequiredClassPtr(T)) return .object_is_required;
+    return switch (T) {
+        i8 => .int_is_int8,
+        i16 => .int_is_int16,
+        i32 => .int_is_int32,
+        i64 => .int_is_int64,
+        u8 => .int_is_uint8,
+        u16 => .int_is_uint16,
+        u32 => .int_is_uint32,
+        u64 => .int_is_uint64,
+        f32 => .real_is_float,
+        f64 => .real_is_double,
+        else => .none,
+    };
+}
+
+/// Downgrades `.object_is_required` to `.none` when running on Godot < 4.6.
+pub inline fn sanitizeMetadataForApi(
+    metadata: classdb.MethodArgumentMetadata,
+    supports_object_is_required: bool,
+) classdb.MethodArgumentMetadata {
+    if (!supports_object_is_required and metadata == .object_is_required) return .none;
+    return metadata;
+}
+
+fn resolveClassName(comptime T: type) ?ClassNameResolver {
+    if (comptime class.isClassPtr(T) or class.isNullableClassPtr(T)) {
+        const Child = std.meta.Child(class.ClassPtrOf(T));
+        return &struct {
+            fn resolve() StringName {
+                return gdzig.extension.className(Child);
+            }
+        }.resolve;
+    }
+    if (comptime owned.isRef(T)) {
+        const Child = T.Target;
+        return &struct {
+            fn resolve() StringName {
+                return gdzig.extension.className(Child);
+            }
+        }.resolve;
+    }
+    return null;
+}
+
 /// Registers a method on a class.
 ///
 /// Example:
@@ -8,13 +63,52 @@ pub fn registerMethod(comptime Class: type, comptime config: MethodConfig(Class)
     var class_name: StringName = gdzig.extension.className(Class);
     var method_name: StringName = .fromComptimeLatin1(config.name);
 
+    // PropertyInfo stores only a name pointer. The engine copies it during registration, so the name only needs to live until this call returns.
+    var arg_names: [config.arg_names.len]StringName = undefined;
+    var arg_class_names: [config.argument_info.len]StringName = undefined;
+    var argument_info: [config.argument_info.len]classdb.PropertyInfo = config.argument_info[0..config.argument_info.len].*;
+    inline for (config.arg_names, 0..) |arg_name, i| {
+        arg_names[i] = .fromComptimeLatin1(arg_name);
+        argument_info[i].name = &arg_names[i];
+    }
+    inline for (0..config.argument_info.len) |i| {
+        if (i < config.arg_class_names.len and config.arg_class_names[i] != null) {
+            arg_class_names[i] = .fromComptimeLatin1(config.arg_class_names[i].?);
+            argument_info[i].class_name = &arg_class_names[i];
+        } else if (i < config.arg_class_resolvers.len and config.arg_class_resolvers[i] != null) {
+            arg_class_names[i] = config.arg_class_resolvers[i].?();
+            argument_info[i].class_name = &arg_class_names[i];
+        }
+    }
+
+    var ret_info_storage: classdb.PropertyInfo = undefined;
+    var ret_class_name: StringName = .empty;
+    const ret_info_ptr: ?*classdb.PropertyInfo = if (config.return_value_info) |info| blk: {
+        ret_info_storage = info.*;
+        if (config.return_class_name) |cname| {
+            ret_class_name = .fromComptimeLatin1(cname);
+            ret_info_storage.class_name = &ret_class_name;
+        } else if (config.return_class_resolver) |resolver| {
+            ret_class_name = resolver();
+            ret_info_storage.class_name = &ret_class_name;
+        }
+        break :blk &ret_info_storage;
+    } else null;
+
+    const supports_required = gdzig.apiAvailability(.@"4.6") != .unavailable;
+    var argument_metadata: [config.argument_metadata.len]classdb.MethodArgumentMetadata = undefined;
+    inline for (config.argument_metadata, 0..) |meta, i| {
+        argument_metadata[i] = sanitizeMetadataForApi(meta, supports_required);
+    }
+    const return_value_metadata = sanitizeMetadataForApi(config.return_value_metadata, supports_required);
+
     classdb.registerMethod(Class, void, &class_name, .{
         .name = &method_name,
         .flags = config.flags,
-        .return_value_info = config.return_value_info,
-        .return_value_metadata = config.return_value_metadata,
-        .argument_info = config.argument_info,
-        .argument_metadata = config.argument_metadata,
+        .return_value_info = ret_info_ptr,
+        .return_value_metadata = return_value_metadata,
+        .argument_info = &argument_info,
+        .argument_metadata = &argument_metadata,
         .default_arguments = config.default_arguments,
     }, .{
         .call = config.call,
@@ -28,10 +122,15 @@ pub fn MethodConfig(comptime Class: type) type {
         return_type: type = void,
         flags: MethodFlags = .{},
         return_value_info: ?*classdb.PropertyInfo = null,
+        return_class_name: ?[:0]const u8 = null,
+        return_class_resolver: ?ClassNameResolver = null,
         return_value_metadata: classdb.MethodArgumentMetadata = .none,
         argument_info: []const classdb.PropertyInfo = &.{},
+        arg_class_names: []const ?[:0]const u8 = &.{},
+        arg_class_resolvers: []const ?ClassNameResolver = &.{},
         argument_metadata: []const classdb.MethodArgumentMetadata = &.{},
         default_arguments: []const *const Variant = &.{},
+        arg_names: []const [:0]const u8 = &.{},
         call: ?classdb.Call(Class, void) = null,
         ptr_call: ?classdb.PtrCall(Class, void) = null,
 
@@ -40,17 +139,23 @@ pub fn MethodConfig(comptime Class: type) type {
         /// Creates a MethodConfig from a method name and decl name.
         /// The name is what Godot sees (snake_case), decl_name is the Zig decl.
         pub fn fromName(comptime name: [:0]const u8, comptime decl_name: [:0]const u8, comptime options: Registry.Method(Class).CreateOptions) Self {
+            // Large argument lists generate metadata, ownership checks, and both call adapters during declaration.
+            @setEvalBranchQuota(20_000);
             const MethodType = @TypeOf(@field(Class, decl_name));
             const Args = @typeInfo(MethodType).@"fn".param_types;
             const ReturnType = @typeInfo(MethodType).@"fn".return_type orelse void;
+            const PayloadType = virtual_error.PayloadOf(ReturnType);
             const receiver_kind: ReceiverKind = .fromParams(Class, Args);
             const arg_offset: usize = if (receiver_kind == .instance) 1 else 0;
             const arg_count = Args.len - arg_offset;
             var flags = options.flags;
             flags.method_flag_static = receiver_kind == .none;
+            if (options.arg_names.len != 0 and options.arg_names.len != arg_count) {
+                @compileError(std.fmt.comptimePrint("{s}.{s}: arg_names has {d} entries but the method takes {d} arguments", .{ @typeName(Class), decl_name, options.arg_names.len, arg_count }));
+            }
 
             const return_value: classdb.PropertyInfo = .{
-                .type = .forType(ReturnType),
+                .type = .forType(PayloadType),
             };
 
             const arg_infos: [arg_count]classdb.PropertyInfo = comptime blk: {
@@ -65,57 +170,155 @@ pub fn MethodConfig(comptime Class: type) type {
             const arg_metas: [arg_count]classdb.MethodArgumentMetadata = comptime blk: {
                 var metas: [arg_count]classdb.MethodArgumentMetadata = undefined;
                 for (0..arg_count) |i| {
-                    metas[i] = .none;
+                    metas[i] = argumentMetadataForType(Args[i + arg_offset].?);
                 }
                 break :blk metas;
             };
 
+            const arg_resolvers: [arg_count]?ClassNameResolver = comptime blk: {
+                var resolvers: [arg_count]?ClassNameResolver = undefined;
+                for (0..arg_count) |i| {
+                    resolvers[i] = resolveClassName(Args[i + arg_offset].?);
+                }
+                break :blk resolvers;
+            };
+
+            const ret_meta: classdb.MethodArgumentMetadata = comptime if (PayloadType != void)
+                argumentMetadataForType(PayloadType)
+            else
+                .none;
+            const ret_resolver: ?ClassNameResolver = comptime if (PayloadType != void)
+                resolveClassName(PayloadType)
+            else
+                null;
+
+            const any_arg_needs_release: bool = comptime blk: {
+                for (arg_offset..Args.len) |i| {
+                    if (needsVarRelease(Args[i].?)) break :blk true;
+                }
+                break :blk false;
+            };
+            const any_arg_is_union: bool = comptime blk: {
+                for (arg_offset..Args.len) |i| {
+                    if (@typeInfo(Args[i].?) == .@"union") break :blk true;
+                }
+                break :blk false;
+            };
+
             const Callbacks = struct {
                 const method = @field(Class, decl_name);
+                const err_ctx: virtual_error.ErrorContext = .{
+                    .class_name = @typeName(Class),
+                    .method_name = name,
+                };
 
                 fn call(instance: ?*Class, args: []const *const Variant) gdzig.CallError!Variant {
+                    // Argument type checks and reverse cleanup are unrolled per argument, so the budget should grow with signature length.
+                    @setEvalBranchQuota(2_000 + 512 * Args.len);
                     var call_args: std.meta.ArgsTuple(MethodType) = undefined;
                     if (receiver_kind == .instance) call_args[0] = instance orelse return error.InstanceIsNull;
 
-                    var initialized_arg_count: usize = 0;
-                    defer inline for (arg_offset..Args.len) |i| {
-                        if (i - arg_offset < initialized_arg_count) {
+                    if (comptime any_arg_needs_release) {
+                        var initialized_arg_count: usize = 0;
+                        defer inline for (arg_offset..Args.len) |i| {
+                            if (comptime needsVarRelease(Args[i].?)) {
+                                if (i - arg_offset < initialized_arg_count) {
+                                    releaseVarValue(Args[i].?, call_args[i]);
+                                }
+                            }
+                        };
+                        inline for (arg_offset..Args.len) |i| {
                             const ArgType = Args[i].?;
-                            releaseVarValue(ArgType, call_args[i]);
+                            if (i - arg_offset < args.len) {
+                                call_args[i] = args[i - arg_offset].as(ArgType) orelse return error.InvalidArgument;
+                                initialized_arg_count += 1;
+                            }
                         }
-                    };
+                        return invokeAndBox(call_args);
+                    }
 
                     inline for (arg_offset..Args.len) |i| {
                         const ArgType = Args[i].?;
                         if (i - arg_offset < args.len) {
                             call_args[i] = args[i - arg_offset].as(ArgType) orelse return error.InvalidArgument;
-                            initialized_arg_count += 1;
                         }
                     }
-                    if (ReturnType == void) {
-                        @call(.auto, method, call_args);
+                    return invokeAndBox(call_args);
+                }
+
+                inline fn invokeAndBox(call_args: std.meta.ArgsTuple(MethodType)) Variant {
+                    if (PayloadType == void) {
+                        if (comptime virtual_error.isErrorUnion(ReturnType)) {
+                            virtual_error.unwrapOrDefault(ReturnType, @call(.auto, method, call_args), err_ctx);
+                        } else {
+                            @call(.auto, method, call_args);
+                        }
                         return Variant.nil;
                     } else {
-                        const result = @call(.auto, method, call_args);
-                        const variant = Variant.init(ReturnType, result);
-                        releaseVarValue(ReturnType, result);
+                        const result = virtual_error.unwrapOrDefault(ReturnType, @call(.auto, method, call_args), err_ctx);
+                        const variant = Variant.init(PayloadType, result);
+                        if (comptime needsVarRelease(PayloadType)) releaseVarValue(PayloadType, result);
                         return variant;
                     }
                 }
 
                 fn ptrCall(instance: ?*Class, args: ?[*]const *const anyopaque, ret: ?*anyopaque) void {
+                    @setEvalBranchQuota(2_000 + 512 * Args.len);
                     var call_args: std.meta.ArgsTuple(MethodType) = undefined;
                     if (receiver_kind == .instance) call_args[0] = instance.?;
+                    // ptrcall carries only raw handles. Check every generic argument before decoding any owned union,
+                    // and reject the call on a mismatch while keeping the return slot already initialized by the engine.
                     inline for (arg_offset..Args.len) |i| {
-                        const ArgType = Args[i].?;
-                        call_args[i] = ptrToArg(ArgType, args.?[i - arg_offset]);
+                        const Arg = Args[i].?;
+                        if (comptime isTypedContainer(Arg)) {
+                            if (!acceptsContainer(Arg, ptrcall.argSlot(args.?, i - arg_offset))) return;
+                        }
                     }
-                    if (ReturnType == void) {
-                        @call(.auto, method, call_args);
+                    if (comptime any_arg_is_union) {
+                        // Ordinary ptrcall arguments borrow engine slots. A union must be decoded from a Dictionary,
+                        // and only those temporaries are owned by the adapter. They must be released even if a later argument is invalid.
+                        var decoded: usize = 0;
+                        defer inline for (arg_offset..Args.len) |i| {
+                            if (@typeInfo(Args[i].?) == .@"union" and i < decoded)
+                                Variant.deinitUnion(call_args[i]);
+                        };
+                        inline for (arg_offset..Args.len) |i| {
+                            const ArgType = Args[i].?;
+                            const arg = ptrcall.argSlot(args.?, i - arg_offset);
+                            if (@typeInfo(ArgType) == .@"union") {
+                                call_args[i] = readUnion(ArgType, arg) orelse {
+                                    // ptrcall has no error channel. Refuse to run the user method and keep the engine default.
+                                    return;
+                                };
+                                decoded = i + 1;
+                            } else {
+                                call_args[i] = ptrToArg(ArgType, arg) orelse return;
+                            }
+                        }
+                        invokePtrAndWrite(call_args, ret);
+                        return;
+                    }
+                    inline for (arg_offset..Args.len) |i| {
+                        call_args[i] = ptrToArg(Args[i].?, ptrcall.argSlot(args.?, i - arg_offset)) orelse return;
+                    }
+                    invokePtrAndWrite(call_args, ret);
+                }
+
+                inline fn invokePtrAndWrite(call_args: std.meta.ArgsTuple(MethodType), ret: ?*anyopaque) void {
+                    if (PayloadType == void) {
+                        if (comptime virtual_error.isErrorUnion(ReturnType)) {
+                            virtual_error.unwrapOrDefault(ReturnType, @call(.auto, method, call_args), err_ctx);
+                        } else {
+                            @call(.auto, method, call_args);
+                        }
                     } else {
-                        const result = @call(.auto, method, call_args);
+                        const result = virtual_error.unwrapOrDefault(ReturnType, @call(.auto, method, call_args), err_ctx);
+                        defer if (@typeInfo(PayloadType) == .@"union") Variant.deinitUnion(result);
                         if (ret) |r| {
-                            writePtrReturn(ReturnType, r, result);
+                            writePtrReturn(PayloadType, r, result);
+                        } else if (comptime owned.isDestructible(PayloadType)) {
+                            var discarded = result;
+                            owned.deinitValue(PayloadType, &discarded);
                         }
                     }
                 }
@@ -123,12 +326,16 @@ pub fn MethodConfig(comptime Class: type) type {
 
             return .{
                 .name = name,
-                .return_type = ReturnType,
+                .return_type = PayloadType,
                 .flags = flags,
-                .return_value_info = if (ReturnType != void) @constCast(&return_value) else null,
+                .return_value_info = if (PayloadType != void) @constCast(&return_value) else null,
+                .return_class_resolver = ret_resolver,
+                .return_value_metadata = ret_meta,
                 .argument_info = @constCast(&arg_infos),
+                .arg_class_resolvers = &arg_resolvers,
                 .argument_metadata = @constCast(&arg_metas),
                 .default_arguments = options.default_arguments,
+                .arg_names = options.arg_names,
                 .call = Callbacks.call,
                 .ptr_call = Callbacks.ptrCall,
             };
@@ -139,27 +346,69 @@ pub fn MethodConfig(comptime Class: type) type {
         /// field_name: the Zig field name (e.g., "health")
         pub fn getter(comptime name: [:0]const u8, comptime field_name: [:0]const u8) Self {
             const FieldType = @FieldType(Class, field_name);
+            comptime validateExportedFieldWrapper(Class, field_name, FieldType);
+            const is_map = comptime property_hint.isHashMap(FieldType);
+            const ValueType = if (is_map) gdzig.builtin.Dictionary else owned.Unwrap(FieldType);
+            const is_owned_field = comptime owned.isOwned(FieldType);
+            const is_ref_field = comptime owned.isRef(FieldType);
+            const ret_cname: ?[:0]const u8 = comptime if (is_ref_field) property_hint.typeToGodotClassName(FieldType.Target) else null;
+            const ret_resolver: ?ClassNameResolver = comptime if (is_ref_field) null else resolveClassName(ValueType);
+            const ret_meta: classdb.MethodArgumentMetadata = comptime argumentMetadataForType(ValueType);
 
-            const return_value: classdb.PropertyInfo = .{ .type = .forType(FieldType) };
+            const return_value: classdb.PropertyInfo = .{ .type = .forType(ValueType) };
 
             const Callbacks = struct {
                 fn call(instance: ?*Class, _: []const *const Variant) gdzig.CallError!Variant {
                     const receiver = instance orelse return error.InstanceIsNull;
+                    if (comptime is_map) {
+                        const snapshot = gdzig.exportHashMap(&@field(receiver, field_name)) catch return error.InvalidArgument;
+                        return .{ .tag = .dictionary, .data = .{ .dictionary = snapshot.raw } };
+                    }
+                    if (comptime is_ref_field) {
+                        return .init(ValueType, @field(receiver, field_name).getOptional());
+                    }
+                    if (comptime is_owned_field) {
+                        if (@field(receiver, field_name).asOptional()) |val| {
+                            return .init(ValueType, val);
+                        }
+                        const default_val = virtual_error.safeDefault(ValueType);
+                        const variant = Variant.init(ValueType, default_val);
+                        releaseVarValue(ValueType, default_val);
+                        return variant;
+                    }
                     return .init(FieldType, @field(receiver, field_name));
                 }
 
                 fn ptrCall(instance: ?*Class, _: ?[*]const *const anyopaque, ret: ?*anyopaque) void {
                     const receiver = instance.?;
                     if (ret) |r| {
-                        writePtrReturn(FieldType, r, @field(receiver, field_name));
+                        if (comptime is_map) {
+                            const snapshot = gdzig.exportHashMap(&@field(receiver, field_name)) catch return;
+                            writePtrReturn(ValueType, r, snapshot.raw);
+                        } else if (comptime is_ref_field) {
+                            writePtrReturn(ValueType, r, @field(receiver, field_name).getOptional());
+                        } else if (comptime is_owned_field) {
+                            const out_val: ValueType = if (@field(receiver, field_name).asOptional()) |val|
+                                (if (comptime owned.isCloneable(ValueType)) owned.cloneValue(ValueType, &val) else val)
+                            else
+                                virtual_error.safeDefault(ValueType);
+                            writePtrReturn(ValueType, r, out_val);
+                        } else if (comptime owned.isDestructible(FieldType) and owned.isCloneable(FieldType)) {
+                            writePtrReturn(FieldType, r, owned.cloneValue(FieldType, &@field(receiver, field_name)));
+                        } else {
+                            writePtrReturn(FieldType, r, @field(receiver, field_name));
+                        }
                     }
                 }
             };
 
             return .{
                 .name = name,
-                .return_type = FieldType,
+                .return_type = ValueType,
                 .return_value_info = @constCast(&return_value),
+                .return_class_name = ret_cname,
+                .return_class_resolver = ret_resolver,
+                .return_value_metadata = ret_meta,
                 .call = Callbacks.call,
                 .ptr_call = Callbacks.ptrCall,
             };
@@ -170,34 +419,146 @@ pub fn MethodConfig(comptime Class: type) type {
         /// field_name: the Zig field name (e.g., "health")
         pub fn setter(comptime name: [:0]const u8, comptime field_name: [:0]const u8) Self {
             const FieldType = @FieldType(Class, field_name);
+            comptime validateExportedFieldWrapper(Class, field_name, FieldType);
+            const is_map = comptime property_hint.isHashMap(FieldType);
+            const ValueType = if (is_map) gdzig.builtin.Dictionary else owned.Unwrap(FieldType);
+            const is_owned_field = comptime owned.isOwned(FieldType);
+            const is_ref_field = comptime owned.isRef(FieldType);
+            const arg_cnames: [1]?[:0]const u8 = .{comptime if (is_ref_field) property_hint.typeToGodotClassName(FieldType.Target) else null};
+            const arg_resolvers: [1]?ClassNameResolver = .{comptime if (is_ref_field) null else resolveClassName(ValueType)};
 
-            const arg_info: [1]classdb.PropertyInfo = .{.{ .type = .forType(FieldType) }};
-            const arg_meta: [1]classdb.MethodArgumentMetadata = .{.none};
+            const arg_info: [1]classdb.PropertyInfo = .{.{ .type = .forType(ValueType) }};
+            const arg_meta: [1]classdb.MethodArgumentMetadata = .{comptime argumentMetadataForType(ValueType)};
 
             const Callbacks = struct {
                 fn call(instance: ?*Class, args: []const *const Variant) gdzig.CallError!Variant {
                     const receiver = instance orelse return error.InstanceIsNull;
                     if (args.len < 1) return error.TooFewArguments;
-                    const value = args[0].as(FieldType) orelse return error.InvalidArgument;
-                    @field(receiver, field_name) = value;
+                    if (comptime is_map) {
+                        if (args[0].tag != .dictionary) return error.InvalidArgument;
+                        gdzig.containers.replaceHashMap(&@field(receiver, field_name), args[0].data.dictionary) catch return error.InvalidArgument;
+                        return Variant.nil;
+                    }
+                    if (comptime is_ref_field) {
+                        const Target = FieldType.Target;
+                        if (args[0].tag == .nil) {
+                            @field(receiver, field_name).replaceRetain(null);
+                            return Variant.nil;
+                        }
+                        const raw_obj = args[0].as(*gdzig.class.Object) orelse return error.InvalidArgument;
+                        const typed = class.downcast(*Target, raw_obj) orelse return error.InvalidArgument;
+                        @field(receiver, field_name).replaceRetain(typed);
+                        return Variant.nil;
+                    }
+                    const value = args[0].as(ValueType) orelse return error.InvalidArgument;
+                    if (comptime is_owned_field) {
+                        @field(receiver, field_name).replace(value);
+                    } else if (@typeInfo(FieldType) == .@"union") {
+                        Variant.deinitUnion(@field(receiver, field_name));
+                        @field(receiver, field_name) = value;
+                    } else if (comptime owned.isDestructible(FieldType)) {
+                        owned.deinitValue(FieldType, &@field(receiver, field_name));
+                        @field(receiver, field_name) = value;
+                    } else {
+                        @field(receiver, field_name) = value;
+                    }
                     return Variant.nil;
                 }
 
                 fn ptrCall(instance: ?*Class, args: ?[*]const *const anyopaque, _: ?*anyopaque) void {
                     const receiver = instance.?;
-                    @field(receiver, field_name) = ptrToArg(FieldType, args.?[0]);
+                    if (comptime is_map) {
+                        const slot = ptrcall.argSlot(args.?, 0) orelse return;
+                        const incoming = ptrcall.readArg(ValueType, slot);
+                        gdzig.containers.replaceHashMap(&@field(receiver, field_name), incoming) catch return;
+                        return;
+                    }
+                    if (comptime isTypedContainer(ValueType)) {
+                        if (!acceptsContainer(ValueType, ptrcall.argSlot(args.?, 0))) return;
+                    }
+                    if (comptime is_ref_field) {
+                        const Target = FieldType.Target;
+                        const slot: ?*const anyopaque = ptrcall.argSlot(args.?, 0);
+                        if (slot == null) {
+                            @field(receiver, field_name).replaceRetain(null);
+                            return;
+                        }
+                        const raw_ptr = gdzig.raw.refGetObject(@ptrCast(slot));
+                        if (raw_ptr == null) {
+                            @field(receiver, field_name).replaceRetain(null);
+                            return;
+                        }
+                        const raw_obj: *gdzig.class.Object = @ptrCast(@alignCast(raw_ptr.?));
+                        // A pointer of the wrong class must not pollute a Ref(T) field. ptrcall has no error channel, so reject the write and keep the previous value.
+                        const typed = class.downcast(*Target, raw_obj) orelse return;
+                        @field(receiver, field_name).replaceRetain(typed);
+                        return;
+                    }
+                    if (comptime is_owned_field) {
+                        const incoming = ptrToArg(ValueType, ptrcall.argSlot(args.?, 0)) orelse return;
+                        const stored = if (comptime owned.isCloneable(ValueType))
+                            owned.cloneValue(ValueType, &incoming)
+                        else
+                            incoming;
+                        @field(receiver, field_name).replace(stored);
+                    } else if (@typeInfo(FieldType) == .@"union") {
+                        // Decode successfully before replacing the value. A bad dictionary must not damage the existing property or free its active branch.
+                        const value = readUnion(FieldType, ptrcall.argSlot(args.?, 0)) orelse return;
+                        Variant.deinitUnion(@field(receiver, field_name));
+                        @field(receiver, field_name) = value;
+                    } else if (comptime owned.isDestructible(FieldType)) {
+                        const incoming = ptrToArg(FieldType, ptrcall.argSlot(args.?, 0)) orelse return;
+                        const stored = if (comptime owned.isCloneable(FieldType))
+                            owned.cloneValue(FieldType, &incoming)
+                        else
+                            incoming;
+                        owned.deinitValue(FieldType, &@field(receiver, field_name));
+                        @field(receiver, field_name) = stored;
+                    } else {
+                        @field(receiver, field_name) = ptrToArg(FieldType, ptrcall.argSlot(args.?, 0)) orelse return;
+                    }
                 }
             };
 
             return .{
                 .name = name,
                 .argument_info = @constCast(&arg_info),
+                .arg_class_names = &arg_cnames,
+                .arg_class_resolvers = &arg_resolvers,
                 .argument_metadata = @constCast(&arg_meta),
                 .call = Callbacks.call,
                 .ptr_call = Callbacks.ptrCall,
             };
         }
     };
+}
+
+fn isTypedContainer(comptime T: type) bool {
+    return property_hint.isTypedArray(T) or property_hint.isTypedDictionary(T);
+}
+
+/// Probe the type through the borrowed slot without constructing a temporary owner or destroying the caller container.
+fn acceptsContainer(comptime T: type, slot: ?*const anyopaque) bool {
+    const present = slot orelse return false;
+    const raw = ptrcall.readArg(@FieldType(T, "raw"), present);
+    return T.accepts(&raw);
+}
+
+/// Validate the field wrapper boundary so a manual addProperty cannot bypass auto_register and export an illegal Ref(T) shape.
+fn validateExportedFieldWrapper(comptime Class: type, comptime field_name: [:0]const u8, comptime FieldType: type) void {
+    const prefix = @typeName(Class) ++ "." ++ field_name ++ ": ";
+    if (owned.isRef(FieldType)) {
+        if (!class.isRefCounted(FieldType.Target))
+            @compileError(prefix ++ "gdzig.Ref(" ++ @typeName(FieldType.Target) ++ ") target must inherit Godot RefCounted");
+        return;
+    }
+    if (owned.isOwned(FieldType) and owned.isRef(FieldType.OwnedPayload))
+        @compileError(prefix ++ "Owned(Ref(T)) cannot be exported; use gdzig.Ref(T) directly");
+    switch (@typeInfo(FieldType)) {
+        .optional => |opt| if (owned.isRef(opt.child)) @compileError(prefix ++ "?Ref(T) cannot be exported; gdzig.Ref(T) is already nullable"),
+        .pointer => |ptr| if (ptr.size == .one and owned.isRef(ptr.child)) @compileError(prefix ++ "*Ref(T) cannot be exported; export gdzig.Ref(T) by value"),
+        else => {},
+    }
 }
 
 /// Whether a method declaration's first parameter carries the receiver.
@@ -215,68 +576,191 @@ const ReceiverKind = enum {
     }
 };
 
-/// Decode one extension-method ptrcall argument. RefCounted values travel
-/// through Godot's Ref ABI, including extension classes and nullable Refs;
-/// their slot is not the raw object pointer represented by the Zig type.
-fn ptrToArg(comptime ArgType: type, p_arg: *const anyopaque) ArgType {
-    if (comptime class.isRefCountedPtr(ArgType)) {
-        const Ptr = class.ClassPtrOf(ArgType);
-        const object = gdzig.raw.refGetObject(@ptrCast(p_arg)) orelse {
-            if (comptime class.isNullableClassPtr(ArgType)) return null;
-            @panic("non-null RefCounted ptrcall argument contained a null Ref");
+/// The ptrcall argument list points at slots. An ordinary object slot stores Object*, and a RefCounted slot stores Ref.
+/// Both must read the slot first; the slot address is not the object. The outer optional is the decode result, and an inner null
+/// only means a nullable argument is actually empty. A wrong class or a required null is rejected before the user method runs.
+inline fn ptrToArg(comptime ArgType: type, p_arg: ?*const anyopaque) ?ArgType {
+    if (comptime class.isClassPtr(ArgType) or class.isNullableClassPtr(ArgType)) {
+        // A typed GDScript null can pass a null slot pointer, not a slot that stores null.
+        // Do not cast that slot address before checking it.
+        const slot = p_arg orelse {
+            if (comptime class.isNullableClassPtr(ArgType)) return @as(ArgType, null);
+            return null;
         };
-
-        const value: Ptr = if (comptime class.isOpaqueClassPtr(Ptr))
-            @ptrCast(@alignCast(object))
-        else blk: {
-            const Class = std.meta.Child(Ptr);
-            const Base = class.BaseOf(Class);
-            const base: *Base = @ptrCast(@alignCast(object));
-            break :blk base.asInstance(Class) orelse @panic("Ref ptrcall argument has the wrong extension class");
+        const object: ?*gdzig.class.Object = if (comptime class.isRefCountedPtr(ArgType))
+            @ptrCast(@alignCast(gdzig.raw.refGetObject(@ptrCast(slot))))
+        else
+            ptrcall.readArg(?*gdzig.class.Object, slot);
+        const ptr = object orelse {
+            if (comptime class.isNullableClassPtr(ArgType)) return @as(ArgType, null);
+            return null;
         };
-        return @as(ArgType, value);
+        // Engine classes are checked through ClassDB. Custom classes also recover the Zig instance through the registered binding token.
+        const typed = class.downcast(class.ClassPtrOf(ArgType), ptr) orelse return null;
+        return @as(ArgType, typed);
     }
-
-    if (comptime class.isOpaqueClassPtr(ArgType)) {
-        return @ptrCast(@constCast(p_arg));
-    }
-    return ptrcall.readArg(ArgType, p_arg);
+    const slot = p_arg orelse return null;
+    return ptrcall.readArg(ArgType, slot);
 }
 
-/// Encode one extension-method ptrcall return. Godot supplies storage for a
-/// Ref wrapper when the declared type is RefCounted, so populate that wrapper
-/// instead of writing the Zig object pointer directly into it.
-fn writePtrReturn(comptime ReturnType: type, p_ret: *anyopaque, value: ReturnType) void {
-    if (comptime class.isRefCountedPtr(ReturnType)) {
+/// Ordinary objects write back the engine base pointer, and refcounted objects are written through the Ref interface. A return value must not
+/// store the struct address of a custom Zig object.
+inline fn writePtrReturn(comptime ReturnType: type, p_ret: *anyopaque, value: ReturnType) void {
+    if (@typeInfo(ReturnType) == .@"union") {
+        // Encode first so input and output can share a slot, then destroy the old dictionary and transfer ownership of the new one.
+        const result = tagged_union.encode(value);
+        const slot: *gdzig.builtin.Dictionary = @ptrCast(@alignCast(p_ret));
+        slot.deinit();
+        slot.* = result;
+        return;
+    }
+    if (comptime class.isClassPtr(ReturnType) or class.isNullableClassPtr(ReturnType)) {
         const object: ?*gdzig.class.Object = if (comptime class.isNullableClassPtr(ReturnType))
             if (value) |object_value| .upcast(object_value) else null
         else
             .upcast(value);
-        gdzig.raw.refSetObject(@ptrCast(p_ret), if (object) |obj| @ptrCast(obj) else null);
+        if (comptime class.isRefCountedPtr(ReturnType)) {
+            gdzig.raw.refSetObject(@ptrCast(p_ret), if (object) |obj| @ptrCast(obj) else null);
+        } else {
+            ptrcall.writeReturn(?*gdzig.class.Object, p_ret, object);
+        }
+        return;
+    }
+    if (comptime owned.isDestructible(ReturnType)) {
+        // GDExtensionClassMethodPtrCall r_ret already holds the old value initialized by the engine;
+        // destroy that old handle before writing back, so each ptrcall with a return value does not leak Dictionary/String/Array/Packed*Array.
+        const slot: *ReturnType = @ptrCast(@alignCast(p_ret));
+        owned.deinitValue(ReturnType, slot);
+        slot.* = value;
         return;
     }
     ptrcall.writeReturn(ReturnType, p_ret, value);
 }
 
+fn needsVarRelease(comptime T: type) bool {
+    return @typeInfo(T) == .@"union" or (@typeInfo(T) == .@"struct" and @hasDecl(T, "deinit"));
+}
+
 /// Releases varcall-owned builtin temporaries after the callback no longer needs them.
-///
-/// Varcall materializes destructor-backed builtin arguments with `Variant.as`, and boxes
-/// destructor-backed builtin returns with `Variant.init`. Both operations copy the value and leave
-/// this adapter owning a local handle. Releasing that local keeps `Array`, `Dictionary`, `String`,
-/// and other destructor-backed builtins from retaining an extra reference. Plain math builtins and
-/// object pointers own nothing here and are left alone.
-///
-/// Ptrcall arguments are deliberately excluded: ptrcall reads Godot-owned argument slots directly,
-/// so there is no adapter-owned temporary to release.
-///
-/// `Variant` also has `deinit`, but is not a supported method argument or return type today because
-/// `Variant.Tag.forType` rejects it. If passthrough `Variant` values become valid, revisit this
-/// rule first.
-fn releaseVarValue(comptime T: type, value: T) void {
+/// Ptrcall arguments borrow Godot-owned slots directly and need no adapter release.
+inline fn releaseVarValue(comptime T: type, value: T) void {
+    if (@typeInfo(T) == .@"union") return Variant.deinitUnion(value);
     if (comptime @typeInfo(T) == .@"struct" and @hasDecl(T, "deinit")) {
-        var owned: T = value;
-        owned.deinit();
+        var temp: T = value;
+        temp.deinit();
     }
+}
+
+
+/// Godot passes the argument as the registered Dictionary type. Never cast the slot to a Zig union.
+fn readUnion(comptime T: type, arg: ?*const anyopaque) ?T {
+    const slot = arg orelse return null;
+    return tagged_union.decode(T, ptrcall.readArg(gdzig.builtin.Dictionary, slot));
+}
+
+test "argumentMetadataForType and sanitizeMetadataForApi distinguish required objects, nullable objects, and scalar widths" {
+    const Node = gdzig.class.Node;
+    const Resource = gdzig.class.Resource;
+    const StyleBoxFlat = gdzig.class.StyleBoxFlat;
+    const CustomNode = struct {
+        base: *Node,
+    };
+    const TestEnum = enum(i32) { a = 0, b = 1 };
+
+    try std.testing.expectEqual(classdb.MethodArgumentMetadata.object_is_required, argumentMetadataForType(*Node));
+    try std.testing.expectEqual(classdb.MethodArgumentMetadata.object_is_required, argumentMetadataForType(*Resource));
+    try std.testing.expectEqual(classdb.MethodArgumentMetadata.object_is_required, argumentMetadataForType(*StyleBoxFlat));
+    try std.testing.expectEqual(classdb.MethodArgumentMetadata.object_is_required, argumentMetadataForType(*CustomNode));
+
+    try std.testing.expectEqual(classdb.MethodArgumentMetadata.none, argumentMetadataForType(?*Node));
+    try std.testing.expectEqual(classdb.MethodArgumentMetadata.none, argumentMetadataForType(?*Resource));
+    try std.testing.expectEqual(classdb.MethodArgumentMetadata.none, argumentMetadataForType(?*CustomNode));
+    try std.testing.expectEqual(classdb.MethodArgumentMetadata.none, argumentMetadataForType(owned.Ref(Resource)));
+
+    try std.testing.expectEqual(classdb.MethodArgumentMetadata.int_is_int8, argumentMetadataForType(i8));
+    try std.testing.expectEqual(classdb.MethodArgumentMetadata.int_is_int16, argumentMetadataForType(i16));
+    try std.testing.expectEqual(classdb.MethodArgumentMetadata.int_is_int32, argumentMetadataForType(i32));
+    try std.testing.expectEqual(classdb.MethodArgumentMetadata.int_is_int64, argumentMetadataForType(i64));
+    try std.testing.expectEqual(classdb.MethodArgumentMetadata.int_is_uint8, argumentMetadataForType(u8));
+    try std.testing.expectEqual(classdb.MethodArgumentMetadata.int_is_uint16, argumentMetadataForType(u16));
+    try std.testing.expectEqual(classdb.MethodArgumentMetadata.int_is_uint32, argumentMetadataForType(u32));
+    try std.testing.expectEqual(classdb.MethodArgumentMetadata.int_is_uint64, argumentMetadataForType(u64));
+    try std.testing.expectEqual(classdb.MethodArgumentMetadata.real_is_float, argumentMetadataForType(f32));
+    try std.testing.expectEqual(classdb.MethodArgumentMetadata.real_is_double, argumentMetadataForType(f64));
+    try std.testing.expectEqual(classdb.MethodArgumentMetadata.none, argumentMetadataForType(bool));
+    try std.testing.expectEqual(classdb.MethodArgumentMetadata.none, argumentMetadataForType(gdzig.builtin.String));
+    try std.testing.expectEqual(classdb.MethodArgumentMetadata.none, argumentMetadataForType(TestEnum));
+
+    // Godot 4.6+ keeps object_is_required. Older versions safely downgrade it to .none, and other scalar metadata is unchanged.
+    try std.testing.expectEqual(
+        classdb.MethodArgumentMetadata.object_is_required,
+        sanitizeMetadataForApi(.object_is_required, true),
+    );
+    try std.testing.expectEqual(
+        classdb.MethodArgumentMetadata.none,
+        sanitizeMetadataForApi(.object_is_required, false),
+    );
+    try std.testing.expectEqual(
+        classdb.MethodArgumentMetadata.int_is_int32,
+        sanitizeMetadataForApi(.int_is_int32, false),
+    );
+}
+
+test "MethodConfig.fromName / getter / setter infer required-object metadata and the class-name resolver" {
+    const Node = gdzig.class.Node;
+    const Resource = gdzig.class.Resource;
+    const Sample = struct {
+        base: *Node,
+        required_node: *Node = undefined,
+        optional_node: ?*Node = null,
+        resource_ref: owned.Ref(Resource) = .empty,
+
+        pub fn processPair(self: *@This(), req: *Node, opt: ?*Resource, count: i64) *Resource {
+            _ = self;
+            _ = req;
+            _ = count;
+            return opt.?;
+        }
+
+        pub fn maybeNode(self: *@This(), weight: f64) ?*Node {
+            _ = self;
+            _ = weight;
+            return null;
+        }
+    };
+
+    const pair_cfg = MethodConfig(Sample).fromName("process_pair", "processPair", .{});
+    try std.testing.expectEqual(@as(usize, 3), pair_cfg.argument_metadata.len);
+    try std.testing.expectEqual(classdb.MethodArgumentMetadata.object_is_required, pair_cfg.argument_metadata[0]);
+    try std.testing.expectEqual(classdb.MethodArgumentMetadata.none, pair_cfg.argument_metadata[1]);
+    try std.testing.expectEqual(classdb.MethodArgumentMetadata.int_is_int64, pair_cfg.argument_metadata[2]);
+    try std.testing.expectEqual(classdb.MethodArgumentMetadata.object_is_required, pair_cfg.return_value_metadata);
+    try std.testing.expect(pair_cfg.arg_class_resolvers[0] != null);
+    try std.testing.expect(pair_cfg.arg_class_resolvers[1] != null);
+    try std.testing.expect(pair_cfg.arg_class_resolvers[2] == null);
+    try std.testing.expect(pair_cfg.return_class_resolver != null);
+
+    const opt_cfg = MethodConfig(Sample).fromName("maybe_node", "maybeNode", .{});
+    try std.testing.expectEqual(classdb.MethodArgumentMetadata.real_is_double, opt_cfg.argument_metadata[0]);
+    try std.testing.expectEqual(classdb.MethodArgumentMetadata.none, opt_cfg.return_value_metadata);
+    try std.testing.expect(opt_cfg.return_class_resolver != null);
+
+    const req_get = MethodConfig(Sample).getter("get_required_node", "required_node");
+    const req_set = MethodConfig(Sample).setter("set_required_node", "required_node");
+    try std.testing.expectEqual(classdb.MethodArgumentMetadata.object_is_required, req_get.return_value_metadata);
+    try std.testing.expectEqual(classdb.MethodArgumentMetadata.object_is_required, req_set.argument_metadata[0]);
+    try std.testing.expect(req_get.return_class_resolver != null);
+    try std.testing.expect(req_set.arg_class_resolvers[0] != null);
+
+    const opt_get = MethodConfig(Sample).getter("get_optional_node", "optional_node");
+    const opt_set = MethodConfig(Sample).setter("set_optional_node", "optional_node");
+    try std.testing.expectEqual(classdb.MethodArgumentMetadata.none, opt_get.return_value_metadata);
+    try std.testing.expectEqual(classdb.MethodArgumentMetadata.none, opt_set.argument_metadata[0]);
+
+    const ref_get = MethodConfig(Sample).getter("get_resource_ref", "resource_ref");
+    const ref_set = MethodConfig(Sample).setter("set_resource_ref", "resource_ref");
+    try std.testing.expectEqual(classdb.MethodArgumentMetadata.none, ref_get.return_value_metadata);
+    try std.testing.expectEqual(classdb.MethodArgumentMetadata.none, ref_set.argument_metadata[0]);
 }
 
 const std = @import("std");
@@ -294,6 +778,14 @@ const MethodFlags = gdzig.global.MethodFlags;
 const StringName = gdzig.builtin.StringName;
 const Variant = gdzig.builtin.Variant;
 
+const tagged_union = @import("../builtin/tagged_union.zig");
+
 const ptrcall = @import("../class/ptrcall.zig");
 
+const owned = @import("../owned.zig");
+
+const property_hint = @import("property_hint.zig");
+
 const Registry = @import("Registry.zig");
+
+const virtual_error = @import("virtual_error.zig");

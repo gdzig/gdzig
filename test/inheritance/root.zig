@@ -301,6 +301,98 @@ test "downcast: generated engine entry points" {
     try testing.expect(Control.downcast(plain) == null);
 }
 
+test "multi-level engine inheritance keeps typed entry points, options, signals, and both variadic call forms" {
+    const Sprite = gdzig.class.Sprite2d;
+    const StringName = gdzig.builtin.StringName;
+    const leaf: *Sprite = .init();
+    defer leaf.destroy();
+    const count: *const fn (*const Sprite, Sprite.GetChildCountOptions) i32 = &Sprite.getChildCount;
+    try testing.expect(Sprite.GetChildCountOptions == Node.GetChildCountOptions);
+    try testing.expect(Sprite.TreeEntered == Node.TreeEntered);
+    try testing.expectEqual(@as(i32, 0), count(leaf, .{}));
+    try testing.expectEqual(Object.upcast(leaf).getInstanceId(), leaf.getInstanceId());
+    try testing.expect(!leaf.isInsideTree());
+    const method = StringName.fromComptimeLatin1("get_child_count");
+    const simple = leaf.call(method, .{});
+    defer simple.deinit();
+    const allocated = leaf.callAlloc(method, .{true});
+    defer allocated.deinit();
+    try testing.expectEqual(@as(i64, 0), simple.as(i64).?);
+    try testing.expectEqual(simple.as(i64).?, allocated.as(i64).?);
+    // A mutable receiver must still change the derived instance, and must not be forwarded to a singleton or a temporary copy.
+    leaf.setProcessPriority(17);
+    try testing.expectEqual(@as(i32, 17), Node.upcast(leaf).getProcessPriority());
+}
+
+test "flag defaults and declared bit widths match within a class and across classes" {
+    // Only instantiate the arguments, without writing a resource. Taking the function address directly does not force analysis of field defaults.
+    const save: gdzig.class.ResourceSaver.SaveOptions = .{};
+    const surface: gdzig.class.ArrayMesh.AddSurfaceFromArraysOptions = .{};
+    try testing.expectEqual(@as(u32, 0), @as(u32, @bitCast(save.flags)));
+    try testing.expectEqual(@as(u32, 0), @as(u32, @bitCast(surface.flags)));
+}
+
+test "instanceFromId retrieves a live object by type, and returns null for a type mismatch, a freed object, or id zero" {
+    ensureRegistered();
+
+    const node = try CastNode.create();
+    const id = node.base.getInstanceId();
+
+    const typed = gdzig.class.instanceFromId(*CastNode, id) orelse return error.MissingInstance;
+    try testing.expectEqual(node, typed);
+    try testing.expectEqual(@as(i64, 7), typed.value);
+    const control = gdzig.class.instanceFromId(*Control, id) orelse return error.MissingControl;
+    try testing.expectEqual(node.base, control);
+    try testing.expect(gdzig.class.instanceFromId(*Object, id) != null);
+    try testing.expect(gdzig.class.instanceFromId(*OtherCastNode, id) == null);
+    try testing.expect(gdzig.class.instanceFromId(*CastNode, 0) == null);
+
+    Object.upcast(node).destroy();
+    try testing.expect(gdzig.class.instanceFromId(*CastNode, id) == null);
+    try testing.expect(gdzig.class.instanceFromId(*Object, id) == null);
+}
+
+test "abbreviated engine class names (GpuParticles3d/MeshInstance3d/MultiMeshInstance3d/HttpRequest) resolve api_name exactly and work with downcast and instanceFromId" {
+    const GpuParticles3d = gdzig.class.GpuParticles3d;
+    const MeshInstance3d = gdzig.class.MeshInstance3d;
+    const MultiMeshInstance3d = gdzig.class.MultiMeshInstance3d;
+    const Node3d = gdzig.class.Node3d;
+    const HttpRequest = gdzig.class.HttpRequest;
+
+    try testing.expectEqualStrings("GPUParticles3D", GpuParticles3d.api_name);
+    try testing.expectEqualStrings("MeshInstance3D", MeshInstance3d.api_name);
+    try testing.expectEqualStrings("MultiMeshInstance3D", MultiMeshInstance3d.api_name);
+    try testing.expectEqualStrings("Node3D", Node3d.api_name);
+    try testing.expectEqualStrings("HTTPRequest", HttpRequest.api_name);
+    try testing.expectEqual(
+        gdzig.builtin.StringName.fromComptimeLatin1("GPUParticles3D"),
+        gdzig.extension.className(GpuParticles3d),
+    );
+
+    const gpu: *GpuParticles3d = .init();
+    defer gpu.destroy();
+    const gpu_obj: *Object = .upcast(gpu);
+    const gpu_id = gpu_obj.getInstanceId();
+
+    try testing.expectEqual(@as(?*GpuParticles3d, gpu), gdzig.class.downcast(*GpuParticles3d, gpu_obj));
+    try testing.expectEqual(@as(?*GpuParticles3d, gpu), GpuParticles3d.downcast(gpu_obj));
+    try testing.expectEqual(@as(?*GpuParticles3d, gpu), gdzig.class.instanceFromId(*GpuParticles3d, gpu_id));
+    try testing.expectEqual(@as(?*Node3d, .upcast(gpu)), gdzig.class.instanceFromId(*Node3d, gpu_id));
+    try testing.expect(gdzig.class.instanceFromId(*MeshInstance3d, gpu_id) == null);
+
+    const mesh: *MeshInstance3d = .init();
+    defer mesh.destroy();
+    const mesh_id = Object.upcast(mesh).getInstanceId();
+    try testing.expectEqual(@as(?*MeshInstance3d, mesh), gdzig.class.instanceFromId(*MeshInstance3d, mesh_id));
+    try testing.expect(gdzig.class.instanceFromId(*GpuParticles3d, mesh_id) == null);
+
+    const mmesh: *MultiMeshInstance3d = .init();
+    defer mmesh.destroy();
+    const mmesh_id = Object.upcast(mmesh).getInstanceId();
+    try testing.expectEqual(@as(?*MultiMeshInstance3d, mmesh), gdzig.class.instanceFromId(*MultiMeshInstance3d, mmesh_id));
+    try testing.expectEqual(@as(?*MultiMeshInstance3d, mmesh), gdzig.class.downcast(*MultiMeshInstance3d, Object.upcast(mmesh)));
+}
+
 const std = @import("std");
 const testing = std.testing;
 

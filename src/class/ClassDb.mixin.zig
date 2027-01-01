@@ -356,9 +356,9 @@ fn wrapDestroy(comptime T: type, comptime ClassUserdata: type, comptime callback
 // @since 4.2
 pub fn Recreate(comptime T: type, comptime ClassUserdata: type) type {
     return if (ClassUserdata != void)
-        fn (userdata: ClassUserdata, obj: *Object) *T
+        fn (userdata: ClassUserdata, obj: *Object) anyerror!*T
     else
-        fn (obj: *Object) *T;
+        fn (obj: *Object) anyerror!*T;
 }
 
 // @ref GDExtensionClassRecreateInstance
@@ -366,12 +366,11 @@ fn wrapRecreate(comptime T: type, comptime ClassUserdata: type, comptime callbac
     return struct {
         fn wrapped(p_class_userdata: ?*anyopaque, p_object: c.GDExtensionObjectPtr) callconv(.c) c.GDExtensionClassInstancePtr {
             const obj = @as(*Object, @ptrCast(@alignCast(p_object)));
-            if (ClassUserdata != void) {
+            const inst = if (ClassUserdata != void) blk: {
                 const ud = @as(ClassUserdata, @ptrCast(@alignCast(p_class_userdata)));
-                return @ptrCast(callback(ud, obj));
-            } else {
-                return @ptrCast(callback(obj));
-            }
+                break :blk callback(ud, obj) catch return null;
+            } else callback(obj) catch return null;
+            return @ptrCast(inst);
         }
     }.wrapped;
 }
@@ -849,6 +848,8 @@ pub const MethodArgumentMetadata = enum(c_uint) {
     real_is_double = c.GDEXTENSION_METHOD_ARGUMENT_METADATA_REAL_IS_DOUBLE,
     int_is_char16 = c.GDEXTENSION_METHOD_ARGUMENT_METADATA_INT_IS_CHAR16,
     int_is_char32 = c.GDEXTENSION_METHOD_ARGUMENT_METADATA_INT_IS_CHAR32,
+    /// Marks a non-nullable Object parameter or return value (`@since 4.6`).
+    object_is_required = c.GDEXTENSION_METHOD_ARGUMENT_METADATA_OBJECT_IS_REQUIRED,
 };
 
 /// Callback type for Variant-based method calls on T, with optional Userdata support.
@@ -877,11 +878,13 @@ fn wrapCall(comptime T: type, comptime Userdata: type, comptime callback: Call(T
             if (Userdata != void) {
                 const userdata = @as(*Userdata, @ptrCast(@alignCast(method_userdata)));
                 ret.* = callback(userdata, inst, args) catch |err| {
+                    @branchHint(.cold);
                     if (r_error) |e| e.* = CallResult.fromError(err).toCError();
                     return;
                 };
             } else {
                 ret.* = callback(inst, args) catch |err| {
+                    @branchHint(.cold);
                     if (r_error) |e| e.* = CallResult.fromError(err).toCError();
                     return;
                 };
@@ -941,7 +944,7 @@ pub const CallResult = extern struct {
         method_not_const = c.GDEXTENSION_CALL_ERROR_METHOD_NOT_CONST,
     };
 
-    pub fn throw(self: CallResult) CallError!void {
+    pub inline fn throw(self: CallResult) CallError!void {
         return switch (self.@"error") {
             .ok => {},
             .invalid_method => error.InvalidMethod,
@@ -953,7 +956,7 @@ pub const CallResult = extern struct {
         };
     }
 
-    pub fn fromError(err: CallError) CallResult {
+    pub inline fn fromError(err: CallError) CallResult {
         return .{
             .@"error" = switch (err) {
                 error.InvalidMethod => .invalid_method,
@@ -969,7 +972,7 @@ pub const CallResult = extern struct {
     /// Converts to the C ABI error struct. Field-wise instead of `@bitCast`
     /// because zig master (0.17) no longer allows `@bitCast` to or from
     /// extern structs.
-    pub fn toCError(self: CallResult) c.GDExtensionCallError {
+    pub inline fn toCError(self: CallResult) c.GDExtensionCallError {
         return .{
             .@"error" = @backingInt(self.@"error"),
             .argument = self.argument,
