@@ -125,6 +125,17 @@ pub fn build(b: *Build) !void {
     test_step.dependOn(&run_tests_singleton.step);
     b.step("test-singleton", "Run singleton-owner lookup tests").dependOn(&run_tests_singleton.step);
 
+    const tests_safety = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/safety.zig"),
+            .target = b.graph.host,
+            .optimize = optimize,
+        }),
+    });
+    const run_tests_safety = b.addRunArtifact(tests_safety);
+    test_step.dependOn(&run_tests_safety.step);
+    b.step("test-safety-unit", "Run safety level standalone unit tests").dependOn(&run_tests_safety.step);
+
     const bindings = bindgen.run(b, bindgen_exe, .{
         .headers = headers,
         .compatibility = selection.manifest,
