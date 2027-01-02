@@ -21,8 +21,7 @@ pub fn fromClosure(p_instance: anytype, comptime p_function_ptr: anytype) Callab
         std.debug.panic("Func pointer is not a method of the instance", .{});
     }
 
-    var method_string_name: StringName = .fromComptimeLatin1(method_name.?);
-    defer method_string_name.deinit();
+    const method_string_name: StringName = .fromComptimeLatin1(method_name.?);
 
     const obj = gdzig.class.upcast(*Object, p_instance);
 

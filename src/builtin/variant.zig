@@ -18,8 +18,17 @@ pub const Variant = extern struct {
     data: Data align(8),
 
     /// Copies the value in, returning an owned Variant. This must be coupled with a call to `deinit`.
-    pub fn init(comptime T: type, value: T) Variant {
+    pub inline fn init(comptime T: type, value: T) Variant {
+        if (comptime typed(T)) return init(@FieldType(T, "raw"), value.raw);
         const tag = comptime Tag.forType(T);
+        if (@typeInfo(T) == .@"union") {
+            // Encoding returns a new dictionary. Transfer its reference directly into the return slot, and destroy it together with the outer Variant.
+            return .{ .tag = .dictionary, .data = .{ .dictionary = tagged_union.encode(value) } };
+        }
+
+        if (comptime tag.isInlinePod()) {
+            return initInlinePod(T, tag, value);
+        }
 
         if (tag == .object) {
             const Ptr = class.ClassPtrOf(T);
@@ -60,17 +69,55 @@ pub const Variant = extern struct {
         return result;
     }
 
-    pub fn deinit(self: Variant) void {
+    inline fn initInlinePod(comptime T: type, comptime tag: Tag, value: T) Variant {
+        const ValT = if (@typeInfo(T) == .pointer) Child(T) else T;
+        const v: ValT = if (@typeInfo(T) == .pointer) value.* else value;
+        return .{
+            .tag = tag,
+            .data = switch (tag) {
+                .nil => .{ .nil = {} },
+                .bool => .{ .bool = v },
+                .int => .{ .int = widenIntData(ValT, v) },
+                .float => .{ .float = widenFloatData(ValT, v) },
+                .vector2 => .{ .vector2 = v },
+                .vector2i => .{ .vector2i = v },
+                .rect2 => .{ .rect2 = v },
+                .rect2i => .{ .rect2i = v },
+                .vector3 => .{ .vector3 = v },
+                .vector3i => .{ .vector3i = v },
+                .vector4 => .{ .vector4 = v },
+                .vector4i => .{ .vector4i = v },
+                .plane => .{ .plane = v },
+                .quaternion => .{ .quaternion = v },
+                .color => .{ .color = v },
+                .rid => .{ .rid = v },
+                else => unreachable,
+            },
+        };
+    }
+
+    inline fn widenIntData(comptime T: type, v: T) i64 {
+        if (T == comptime_int) return @intCast(v);
+        const wide = SlotType(T).widen(v).raw;
+        return if (@TypeOf(wide) == u64) @bitCast(wide) else @intCast(wide);
+    }
+
+    inline fn widenFloatData(comptime T: type, v: T) f64 {
+        if (T == comptime_float) return @floatCast(v);
+        return SlotType(T).widen(v).raw;
+    }
+
+    pub inline fn deinit(self: Variant) void {
+        if (self.tag.isInlinePod()) return;
         raw.variantDestroy(@ptrCast(@constCast(&self)));
     }
 
-    /// Wraps a value in a Variant without allocation or ownership transfer.
-    ///
-    /// Inline types (int, Vector3, etc.) are copied. Pointer types (Transform3d, Array,
-    /// etc.) store the pointer directly - the value must outlive this Variant.
-    ///
-    /// Calling `deinit` on the returned value is illegal behavior.
+    /// Borrow the original value without increasing the reference count. Arrays and dictionaries store the engine handle inline in the payload,
+    /// while large math types store a pointer to the original value. The source must stay valid for the whole borrow.
+    /// A borrowed value must not call deinit; clone it when independent ownership is needed.
     pub fn wrap(comptime T: type, value: *const T) Variant {
+        if (comptime typed(T)) return wrap(@FieldType(T, "raw"), &value.raw);
+        if (@typeInfo(T) == .@"union") @compileError("a union needs an allocated dictionary; use Variant.init");
         const tag = comptime Tag.forType(T);
         if (comptime class.isNullableClassPtr(T)) {
             if (value.* == null) return .nil;
@@ -83,8 +130,8 @@ pub const Variant = extern struct {
                 .bool => .{ .bool = value.* },
                 // Narrow ints, enums, and packed flag structs are stored widened to
                 // the full int64 slot (see slot.Type); Godot Variant ints are int64.
-                .int => .{ .int = @intCast(SlotType(T).widen(value.*).raw) },
-                .float => .{ .float = value.* },
+                .int => .{ .int = widenIntData(T, value.*) },
+                .float => .{ .float = widenFloatData(T, value.*) },
                 .vector2 => .{ .vector2 = value.* },
                 .vector2i => .{ .vector2i = value.* },
                 .vector3 => .{ .vector3 = value.* },
@@ -102,6 +149,8 @@ pub const Variant = extern struct {
                 .string => .{ .string = value.* },
                 .string_name => .{ .string_name = value.* },
                 .node_path => .{ .node_path = value.* },
+                .array => .{ .array = value.* },
+                .dictionary => .{ .dictionary = value.* },
 
                 // Pointer types
                 .transform2d => .{ .transform2d = @constCast(value) },
@@ -109,8 +158,6 @@ pub const Variant = extern struct {
                 .aabb => .{ .aabb = @constCast(value) },
                 .basis => .{ .basis = @constCast(value) },
                 .projection => .{ .projection = @constCast(value) },
-                .array => .{ .array = @constCast(value) },
-                .dictionary => .{ .dictionary = @constCast(value) },
 
                 // Object
                 .object => blk: {
@@ -150,8 +197,16 @@ pub const Variant = extern struct {
         };
     }
 
-    pub fn as(self: Variant, comptime T: type) ?T {
+    pub inline fn as(self: Variant, comptime T: type) ?T {
+        // Generics carry the element type only on the Zig side. Check engine metadata before retrieving, and copy the handle only on success.
+        if (comptime property_hint.isTypedArray(T)) return if (self.tag == .array) T.fromArray(self.data.array) else null;
+        if (comptime property_hint.isTypedDictionary(T)) return if (self.tag == .dictionary) T.fromDictionary(self.data.dictionary) else null;
         const tag = comptime Tag.forType(T);
+        if (@typeInfo(T) == .@"union") {
+            // Decoding reads the dictionary only for this call, and the returned branch takes the value according to its own ownership rules.
+            if (self.tag != .dictionary) return null;
+            return tagged_union.decode(T, self.data.dictionary);
+        }
 
         if (comptime class.isNullableClassPtr(T)) {
             if (self.tag == .nil) return @as(T, null);
@@ -159,6 +214,27 @@ pub const Variant = extern struct {
 
         if (!self.isCompatibleCast(tag)) {
             return null;
+        }
+
+        // Scalars occupy a full 64-bit slot in Variant. Check the range for narrow parameters first
+        // so that explicit overrides from scripts do not pass overflow to @intCast or silently produce infinity.
+        if (comptime @typeInfo(T) == .int and @bitSizeOf(T) < 64) return std.math.cast(T, self.data.int);
+        if (comptime T == f32) {
+            if (std.math.isFinite(self.data.float) and @abs(self.data.float) > std.math.floatMax(f32)) return null;
+        }
+        if (comptime tag.isInlinePod()) {
+            return readInlinePod(self, T, tag);
+        }
+
+        if (comptime @typeInfo(T) != .pointer and tag.isPtrPod()) {
+            return switch (tag) {
+                .transform2d => self.data.transform2d.*,
+                .transform3d => self.data.transform3d.*,
+                .aabb => self.data.aabb.*,
+                .basis => self.data.basis.*,
+                .projection => self.data.projection.*,
+                else => unreachable,
+            };
         }
 
         const variantToType = getVariantToTypeConstructor(tag);
@@ -190,16 +266,49 @@ pub const Variant = extern struct {
         }
     }
 
-    pub fn ptr(self: *Variant) *anyopaque {
-        return @ptrCast(&self);
+    inline fn readInlinePod(self: Variant, comptime T: type, comptime tag: Tag) T {
+        return switch (tag) {
+            .nil => {},
+            .bool => self.data.bool,
+            .int => blk: {
+                const Raw = SlotType(T).Raw;
+                const raw_val: Raw = if (Raw == u64) @bitCast(self.data.int) else @intCast(self.data.int);
+                break :blk (SlotType(T){ .raw = raw_val }).narrow();
+            },
+            .float => (SlotType(T){ .raw = self.data.float }).narrow(),
+            .vector2 => self.data.vector2,
+            .vector2i => self.data.vector2i,
+            .rect2 => self.data.rect2,
+            .rect2i => self.data.rect2i,
+            .vector3 => self.data.vector3,
+            .vector3i => self.data.vector3i,
+            .vector4 => self.data.vector4,
+            .vector4i => self.data.vector4i,
+            .plane => self.data.plane,
+            .quaternion => self.data.quaternion,
+            .color => self.data.color,
+            .rid => self.data.rid,
+            else => unreachable,
+        };
     }
 
-    pub fn constPtr(self: Variant) *const anyopaque {
-        return @ptrCast(&self);
+    /// Release builtins owned by a tagged union obtained from as, without releasing object pointers.
+    pub fn deinitUnion(value: anytype) void {
+        if (@typeInfo(@TypeOf(value)) != .@"union") @compileError("a tagged union is required");
+        tagged_union.release(value);
+    }
+
+    pub fn ptr(self: *Variant) *anyopaque {
+        return @ptrCast(self);
+    }
+
+    pub fn constPtr(self: *const Variant) *const anyopaque {
+        return @ptrCast(self);
     }
 
     /// Creates a copy of this Variant.
     pub fn clone(self: Variant) Variant {
+        if (self.tag.isInlinePod()) return self;
         var result: Variant = undefined;
         raw.variantNewCopy(@ptrCast(&result), @ptrCast(&self));
         return result;
@@ -209,7 +318,7 @@ pub const Variant = extern struct {
     pub fn call(self: *Variant, method: StringName, args: []const *const Variant) CallError!Variant {
         var ret: Variant = undefined;
         var err: CallResult = undefined;
-        raw.variantCall(@ptrCast(&self), @ptrCast(&method), @ptrCast(args.ptr), @intCast(args.len), @ptrCast(&ret), @ptrCast(&err));
+        raw.variantCall(@ptrCast(self), @ptrCast(&method), @ptrCast(args.ptr), @intCast(args.len), @ptrCast(&ret), @ptrCast(&err));
         try err.throw();
         return ret;
     }
@@ -233,69 +342,299 @@ pub const Variant = extern struct {
     }
 
     /// Returns true if this Variant equals another.
-    pub fn eql(self: Variant, other: Variant) bool {
+    /// Evaluates inline POD, `StringName`, and identical-ID `Object` comparisons
+    /// directly in Zig without FFI calls, falling back to `variantEvaluate` for
+    /// container/string types and distinct object IDs (preserving Godot's freed-object
+    /// `nullptr == nullptr` semantics).
+    pub inline fn eql(self: Variant, other: Variant) bool {
+        if (self.tag.isInlinePod() and other.tag.isInlinePod()) {
+            return eqlInlinePod(self, other);
+        }
+        if (self.tag == other.tag) {
+            if (self.tag == .string_name) {
+                return self.data.string_name.rawBits() == other.data.string_name.rawBits();
+            }
+            if (self.tag == .object and self.data.object.id == other.data.object.id) {
+                return true;
+            }
+        }
+        return eqlSlow(self, other);
+    }
+
+    noinline fn eqlSlow(self: Variant, other: Variant) bool {
+        @branchHint(.cold);
         const result = evaluate(self, .equal, other) catch return false;
         defer result.deinit();
         return result.booleanize();
     }
 
     /// Returns true if this Variant does not equal another.
-    pub fn notEql(self: Variant, other: Variant) bool {
+    pub inline fn notEql(self: Variant, other: Variant) bool {
+        if (self.tag.isInlinePod() and other.tag.isInlinePod()) {
+            return !eqlInlinePod(self, other);
+        }
+        if (self.tag == other.tag) {
+            if (self.tag == .string_name) {
+                return self.data.string_name.rawBits() != other.data.string_name.rawBits();
+            }
+            if (self.tag == .object and self.data.object.id == other.data.object.id) {
+                return false;
+            }
+        }
+        return notEqlSlow(self, other);
+    }
+
+    noinline fn notEqlSlow(self: Variant, other: Variant) bool {
+        @branchHint(.cold);
         const result = evaluate(self, .not_equal, other) catch return false;
         defer result.deinit();
         return result.booleanize();
     }
 
-    /// Returns true if this Variant is less than another.
-    pub fn lessThan(self: Variant, other: Variant) bool {
-        const result = evaluate(self, .less, other) catch return false;
+    inline fn eqlInlinePod(self: Variant, other: Variant) bool {
+        if (self.tag == other.tag) {
+            return switch (self.tag) {
+                .nil => true,
+                .bool => self.data.bool == other.data.bool,
+                .int => self.data.int == other.data.int,
+                .float => self.data.float == other.data.float,
+                .vector2 => self.data.vector2.x == other.data.vector2.x and self.data.vector2.y == other.data.vector2.y,
+                .vector2i => self.data.vector2i.x == other.data.vector2i.x and self.data.vector2i.y == other.data.vector2i.y,
+                .rect2 => self.data.rect2.position.x == other.data.rect2.position.x and
+                    self.data.rect2.position.y == other.data.rect2.position.y and
+                    self.data.rect2.size.x == other.data.rect2.size.x and
+                    self.data.rect2.size.y == other.data.rect2.size.y,
+                .rect2i => self.data.rect2i.position.x == other.data.rect2i.position.x and
+                    self.data.rect2i.position.y == other.data.rect2i.position.y and
+                    self.data.rect2i.size.x == other.data.rect2i.size.x and
+                    self.data.rect2i.size.y == other.data.rect2i.size.y,
+                .vector3 => self.data.vector3.x == other.data.vector3.x and
+                    self.data.vector3.y == other.data.vector3.y and
+                    self.data.vector3.z == other.data.vector3.z,
+                .vector3i => self.data.vector3i.x == other.data.vector3i.x and
+                    self.data.vector3i.y == other.data.vector3i.y and
+                    self.data.vector3i.z == other.data.vector3i.z,
+                .vector4 => self.data.vector4.x == other.data.vector4.x and
+                    self.data.vector4.y == other.data.vector4.y and
+                    self.data.vector4.z == other.data.vector4.z and
+                    self.data.vector4.w == other.data.vector4.w,
+                .vector4i => self.data.vector4i.x == other.data.vector4i.x and
+                    self.data.vector4i.y == other.data.vector4i.y and
+                    self.data.vector4i.z == other.data.vector4i.z and
+                    self.data.vector4i.w == other.data.vector4i.w,
+                .plane => self.data.plane.normal.x == other.data.plane.normal.x and
+                    self.data.plane.normal.y == other.data.plane.normal.y and
+                    self.data.plane.normal.z == other.data.plane.normal.z and
+                    self.data.plane.d == other.data.plane.d,
+                .quaternion => self.data.quaternion.x == other.data.quaternion.x and
+                    self.data.quaternion.y == other.data.quaternion.y and
+                    self.data.quaternion.z == other.data.quaternion.z and
+                    self.data.quaternion.w == other.data.quaternion.w,
+                .color => self.data.color.r == other.data.color.r and
+                    self.data.color.g == other.data.color.g and
+                    self.data.color.b == other.data.color.b and
+                    self.data.color.a == other.data.color.a,
+                .rid => std.mem.eql(u8, std.mem.asBytes(&self.data.rid), std.mem.asBytes(&other.data.rid)),
+                else => unreachable,
+            };
+        }
+        if (self.tag == .int and other.tag == .float) {
+            return @as(f64, @floatFromInt(self.data.int)) == other.data.float;
+        }
+        if (self.tag == .float and other.tag == .int) {
+            return self.data.float == @as(f64, @floatFromInt(other.data.int));
+        }
+        return false;
+    }
+
+    const OrderOp = enum { lt, le, gt, ge };
+
+    inline fn cmpInlinePod(self: Variant, other: Variant, comptime op: OrderOp) ?bool {
+        if (self.tag == other.tag) {
+            return switch (self.tag) {
+                .bool => cmpVal(@intFromBool(self.data.bool), @intFromBool(other.data.bool), op),
+                .int => cmpVal(self.data.int, other.data.int, op),
+                .float => cmpVal(self.data.float, other.data.float, op),
+                .vector2 => cmpTuple2(self.data.vector2.x, self.data.vector2.y, other.data.vector2.x, other.data.vector2.y, op),
+                .vector2i => cmpTuple2(self.data.vector2i.x, self.data.vector2i.y, other.data.vector2i.x, other.data.vector2i.y, op),
+                .vector3 => cmpTuple3(self.data.vector3.x, self.data.vector3.y, self.data.vector3.z, other.data.vector3.x, other.data.vector3.y, other.data.vector3.z, op),
+                .vector3i => cmpTuple3(self.data.vector3i.x, self.data.vector3i.y, self.data.vector3i.z, other.data.vector3i.x, other.data.vector3i.y, other.data.vector3i.z, op),
+                .vector4 => cmpTuple4(self.data.vector4.x, self.data.vector4.y, self.data.vector4.z, self.data.vector4.w, other.data.vector4.x, other.data.vector4.y, other.data.vector4.z, other.data.vector4.w, op),
+                .vector4i => cmpTuple4(self.data.vector4i.x, self.data.vector4i.y, self.data.vector4i.z, self.data.vector4i.w, other.data.vector4i.x, other.data.vector4i.y, other.data.vector4i.z, other.data.vector4i.w, op),
+                else => null,
+            };
+        }
+        if (self.tag == .int and other.tag == .float) {
+            return cmpVal(@as(f64, @floatFromInt(self.data.int)), other.data.float, op);
+        }
+        if (self.tag == .float and other.tag == .int) {
+            return cmpVal(self.data.float, @as(f64, @floatFromInt(other.data.int)), op);
+        }
+        return null;
+    }
+
+    inline fn cmpVal(a: anytype, b: @TypeOf(a), comptime op: OrderOp) bool {
+        return switch (op) {
+            .lt => a < b,
+            .le => a <= b,
+            .gt => a > b,
+            .ge => a >= b,
+        };
+    }
+
+    inline fn cmpTuple2(ax: anytype, ay: @TypeOf(ax), bx: @TypeOf(ax), by: @TypeOf(ax), comptime op: OrderOp) bool {
+        return switch (op) {
+            .lt => ax < bx or (ax == bx and ay < by),
+            .le => ax < bx or (ax == bx and ay <= by),
+            .gt => ax > bx or (ax == bx and ay > by),
+            .ge => ax > bx or (ax == bx and ay >= by),
+        };
+    }
+
+    inline fn cmpTuple3(ax: anytype, ay: @TypeOf(ax), az: @TypeOf(ax), bx: @TypeOf(ax), by: @TypeOf(ax), bz: @TypeOf(ax), comptime op: OrderOp) bool {
+        return switch (op) {
+            .lt => ax < bx or (ax == bx and (ay < by or (ay == by and az < bz))),
+            .le => ax < bx or (ax == bx and (ay < by or (ay == by and az <= bz))),
+            .gt => ax > bx or (ax == bx and (ay > by or (ay == by and az > bz))),
+            .ge => ax > bx or (ax == bx and (ay > by or (ay == by and az >= bz))),
+        };
+    }
+
+    inline fn cmpTuple4(ax: anytype, ay: @TypeOf(ax), az: @TypeOf(ax), aw: @TypeOf(ax), bx: @TypeOf(ax), by: @TypeOf(ax), bz: @TypeOf(ax), bw: @TypeOf(ax), comptime op: OrderOp) bool {
+        return switch (op) {
+            .lt => ax < bx or (ax == bx and (ay < by or (ay == by and (az < bz or (az == bz and aw < bw))))),
+            .le => ax < bx or (ax == bx and (ay < by or (ay == by and (az < bz or (az == bz and aw <= bw))))),
+            .gt => ax > bx or (ax == bx and (ay > by or (ay == by and (az > bz or (az == bz and aw > bw))))),
+            .ge => ax > bx or (ax == bx and (ay > by or (ay == by and (az > bz or (az == bz and aw >= bw))))),
+        };
+    }
+
+    noinline fn cmpSlow(self: Variant, op: Operator, other: Variant) bool {
+        @branchHint(.cold);
+        const result = evaluate(self, op, other) catch return false;
         defer result.deinit();
         return result.booleanize();
+    }
+
+    /// Returns true if this Variant is less than another.
+    pub inline fn lessThan(self: Variant, other: Variant) bool {
+        if (cmpInlinePod(self, other, .lt)) |res| return res;
+        return cmpSlow(self, .less, other);
     }
 
     /// Returns true if this Variant is less than or equal to another.
-    pub fn lessThanOrEql(self: Variant, other: Variant) bool {
-        const result = evaluate(self, .less_equal, other) catch return false;
-        defer result.deinit();
-        return result.booleanize();
+    pub inline fn lessThanOrEql(self: Variant, other: Variant) bool {
+        if (cmpInlinePod(self, other, .le)) |res| return res;
+        return cmpSlow(self, .less_equal, other);
     }
 
     /// Returns true if this Variant is greater than another.
-    pub fn greaterThan(self: Variant, other: Variant) bool {
-        const result = evaluate(self, .greater, other) catch return false;
-        defer result.deinit();
-        return result.booleanize();
+    pub inline fn greaterThan(self: Variant, other: Variant) bool {
+        if (cmpInlinePod(self, other, .gt)) |res| return res;
+        return cmpSlow(self, .greater, other);
     }
 
     /// Returns true if this Variant is greater than or equal to another.
-    pub fn greaterThanOrEql(self: Variant, other: Variant) bool {
-        const result = evaluate(self, .greater_equal, other) catch return false;
-        defer result.deinit();
-        return result.booleanize();
+    pub inline fn greaterThanOrEql(self: Variant, other: Variant) bool {
+        if (cmpInlinePod(self, other, .ge)) |res| return res;
+        return cmpSlow(self, .greater_equal, other);
     }
 
     /// Adds two Variants.
-    pub fn add(self: Variant, other: Variant) PropertyError!Variant {
+    pub inline fn add(self: Variant, other: Variant) PropertyError!Variant {
+        if (self.tag == other.tag) {
+            switch (self.tag) {
+                .int => return .init(i64, self.data.int +% other.data.int),
+                .float => return .init(f64, self.data.float + other.data.float),
+                .vector2 => return .init(Vector2, .{ .x = self.data.vector2.x + other.data.vector2.x, .y = self.data.vector2.y + other.data.vector2.y }),
+                .vector2i => return .init(Vector2i, .{ .x = self.data.vector2i.x +% other.data.vector2i.x, .y = self.data.vector2i.y +% other.data.vector2i.y }),
+                .vector3 => return .init(Vector3, .{ .x = self.data.vector3.x + other.data.vector3.x, .y = self.data.vector3.y + other.data.vector3.y, .z = self.data.vector3.z + other.data.vector3.z }),
+                .vector3i => return .init(Vector3i, .{ .x = self.data.vector3i.x +% other.data.vector3i.x, .y = self.data.vector3i.y +% other.data.vector3i.y, .z = self.data.vector3i.z +% other.data.vector3i.z }),
+                .vector4 => return .init(Vector4, .{ .x = self.data.vector4.x + other.data.vector4.x, .y = self.data.vector4.y + other.data.vector4.y, .z = self.data.vector4.z + other.data.vector4.z, .w = self.data.vector4.w + other.data.vector4.w }),
+                .vector4i => return .init(Vector4i, .{ .x = self.data.vector4i.x +% other.data.vector4i.x, .y = self.data.vector4i.y +% other.data.vector4i.y, .z = self.data.vector4i.z +% other.data.vector4i.z, .w = self.data.vector4i.w +% other.data.vector4i.w }),
+                .color => return .init(Color, .{ .r = self.data.color.r + other.data.color.r, .g = self.data.color.g + other.data.color.g, .b = self.data.color.b + other.data.color.b, .a = self.data.color.a + other.data.color.a }),
+                else => {},
+            }
+        } else if (self.tag == .int and other.tag == .float) {
+            return .init(f64, @as(f64, @floatFromInt(self.data.int)) + other.data.float);
+        } else if (self.tag == .float and other.tag == .int) {
+            return .init(f64, self.data.float + @as(f64, @floatFromInt(other.data.int)));
+        }
         return evaluate(self, .add, other);
     }
 
     /// Subtracts another Variant from this one.
-    pub fn sub(self: Variant, other: Variant) PropertyError!Variant {
+    pub inline fn sub(self: Variant, other: Variant) PropertyError!Variant {
+        if (self.tag == other.tag) {
+            switch (self.tag) {
+                .int => return .init(i64, self.data.int -% other.data.int),
+                .float => return .init(f64, self.data.float - other.data.float),
+                .vector2 => return .init(Vector2, .{ .x = self.data.vector2.x - other.data.vector2.x, .y = self.data.vector2.y - other.data.vector2.y }),
+                .vector2i => return .init(Vector2i, .{ .x = self.data.vector2i.x -% other.data.vector2i.x, .y = self.data.vector2i.y -% other.data.vector2i.y }),
+                .vector3 => return .init(Vector3, .{ .x = self.data.vector3.x - other.data.vector3.x, .y = self.data.vector3.y - other.data.vector3.y, .z = self.data.vector3.z - other.data.vector3.z }),
+                .vector3i => return .init(Vector3i, .{ .x = self.data.vector3i.x -% other.data.vector3i.x, .y = self.data.vector3i.y -% other.data.vector3i.y, .z = self.data.vector3i.z -% other.data.vector3i.z }),
+                .vector4 => return .init(Vector4, .{ .x = self.data.vector4.x - other.data.vector4.x, .y = self.data.vector4.y - other.data.vector4.y, .z = self.data.vector4.z - other.data.vector4.z, .w = self.data.vector4.w - other.data.vector4.w }),
+                .vector4i => return .init(Vector4i, .{ .x = self.data.vector4i.x -% other.data.vector4i.x, .y = self.data.vector4i.y -% other.data.vector4i.y, .z = self.data.vector4i.z -% other.data.vector4i.z, .w = self.data.vector4i.w -% other.data.vector4i.w }),
+                .color => return .init(Color, .{ .r = self.data.color.r - other.data.color.r, .g = self.data.color.g - other.data.color.g, .b = self.data.color.b - other.data.color.b, .a = self.data.color.a - other.data.color.a }),
+                else => {},
+            }
+        } else if (self.tag == .int and other.tag == .float) {
+            return .init(f64, @as(f64, @floatFromInt(self.data.int)) - other.data.float);
+        } else if (self.tag == .float and other.tag == .int) {
+            return .init(f64, self.data.float - @as(f64, @floatFromInt(other.data.int)));
+        }
         return evaluate(self, .subtract, other);
     }
 
     /// Multiplies two Variants.
-    pub fn mul(self: Variant, other: Variant) PropertyError!Variant {
+    pub inline fn mul(self: Variant, other: Variant) PropertyError!Variant {
+        if (self.tag == other.tag) {
+            switch (self.tag) {
+                .int => return .init(i64, self.data.int *% other.data.int),
+                .float => return .init(f64, self.data.float * other.data.float),
+                .vector2 => return .init(Vector2, .{ .x = self.data.vector2.x * other.data.vector2.x, .y = self.data.vector2.y * other.data.vector2.y }),
+                .vector2i => return .init(Vector2i, .{ .x = self.data.vector2i.x *% other.data.vector2i.x, .y = self.data.vector2i.y *% other.data.vector2i.y }),
+                .vector3 => return .init(Vector3, .{ .x = self.data.vector3.x * other.data.vector3.x, .y = self.data.vector3.y * other.data.vector3.y, .z = self.data.vector3.z * other.data.vector3.z }),
+                .vector3i => return .init(Vector3i, .{ .x = self.data.vector3i.x *% other.data.vector3i.x, .y = self.data.vector3i.y *% other.data.vector3i.y, .z = self.data.vector3i.z *% other.data.vector3i.z }),
+                .vector4 => return .init(Vector4, .{ .x = self.data.vector4.x * other.data.vector4.x, .y = self.data.vector4.y * other.data.vector4.y, .z = self.data.vector4.z * other.data.vector4.z, .w = self.data.vector4.w * other.data.vector4.w }),
+                .vector4i => return .init(Vector4i, .{ .x = self.data.vector4i.x *% other.data.vector4i.x, .y = self.data.vector4i.y *% other.data.vector4i.y, .z = self.data.vector4i.z *% other.data.vector4i.z, .w = self.data.vector4i.w *% other.data.vector4i.w }),
+                .color => return .init(Color, .{ .r = self.data.color.r * other.data.color.r, .g = self.data.color.g * other.data.color.g, .b = self.data.color.b * other.data.color.b, .a = self.data.color.a * other.data.color.a }),
+                else => {},
+            }
+        } else if (self.tag == .int and other.tag == .float) {
+            return .init(f64, @as(f64, @floatFromInt(self.data.int)) * other.data.float);
+        } else if (self.tag == .float and other.tag == .int) {
+            return .init(f64, self.data.float * @as(f64, @floatFromInt(other.data.int)));
+        }
         return evaluate(self, .multiply, other);
     }
 
     /// Divides this Variant by another.
-    pub fn div(self: Variant, other: Variant) PropertyError!Variant {
+    pub inline fn div(self: Variant, other: Variant) PropertyError!Variant {
+        if (self.tag == .int and other.tag == .int) {
+            if (other.data.int == 0) return error.InvalidOperation;
+            if (self.data.int == std.math.minInt(i64) and other.data.int == -1) return .init(i64, std.math.minInt(i64));
+            return .init(i64, @divTrunc(self.data.int, other.data.int));
+        }
+        if (self.tag == .float and other.tag == .float) {
+            return .init(f64, self.data.float / other.data.float);
+        }
+        if (self.tag == .int and other.tag == .float) {
+            return .init(f64, @as(f64, @floatFromInt(self.data.int)) / other.data.float);
+        }
+        if (self.tag == .float and other.tag == .int) {
+            return .init(f64, self.data.float / @as(f64, @floatFromInt(other.data.int)));
+        }
         return evaluate(self, .divide, other);
     }
 
     /// Returns the remainder of dividing this Variant by another.
-    pub fn mod(self: Variant, other: Variant) PropertyError!Variant {
+    pub inline fn mod(self: Variant, other: Variant) PropertyError!Variant {
+        if (self.tag == .int and other.tag == .int) {
+            if (other.data.int == 0) return error.InvalidOperation;
+            if (self.data.int == std.math.minInt(i64) and other.data.int == -1) return .init(i64, 0);
+            return .init(i64, @rem(self.data.int, other.data.int));
+        }
         return evaluate(self, .module, other);
     }
 
@@ -305,62 +644,114 @@ pub const Variant = extern struct {
     }
 
     /// Negates this Variant.
-    pub fn neg(self: Variant) PropertyError!Variant {
-        return evaluate(self, .negate, Variant.nil);
+    pub inline fn neg(self: Variant) PropertyError!Variant {
+        return switch (self.tag) {
+            .int => .init(i64, -%self.data.int),
+            .float => .init(f64, -self.data.float),
+            .vector2 => .init(Vector2, .{ .x = -self.data.vector2.x, .y = -self.data.vector2.y }),
+            .vector2i => .init(Vector2i, .{ .x = -%self.data.vector2i.x, .y = -%self.data.vector2i.y }),
+            .vector3 => .init(Vector3, .{ .x = -self.data.vector3.x, .y = -self.data.vector3.y, .z = -self.data.vector3.z }),
+            .vector3i => .init(Vector3i, .{ .x = -%self.data.vector3i.x, .y = -%self.data.vector3i.y, .z = -%self.data.vector3i.z }),
+            .vector4 => .init(Vector4, .{ .x = -self.data.vector4.x, .y = -self.data.vector4.y, .z = -self.data.vector4.z, .w = -self.data.vector4.w }),
+            .vector4i => .init(Vector4i, .{ .x = -%self.data.vector4i.x, .y = -%self.data.vector4i.y, .z = -%self.data.vector4i.z, .w = -%self.data.vector4i.w }),
+            .color => .init(Color, .{ .r = 1.0 - self.data.color.r, .g = 1.0 - self.data.color.g, .b = 1.0 - self.data.color.b, .a = 1.0 - self.data.color.a }),
+            else => evaluate(self, .negate, Variant.nil),
+        };
     }
 
     /// Returns the positive of this Variant (usually a no-op).
-    pub fn pos(self: Variant) PropertyError!Variant {
-        return evaluate(self, .positive, Variant.nil);
+    pub inline fn pos(self: Variant) PropertyError!Variant {
+        return switch (self.tag) {
+            .int, .float, .vector2, .vector2i, .vector3, .vector3i, .vector4, .vector4i, .color => self,
+            else => evaluate(self, .positive, Variant.nil),
+        };
     }
 
     /// Shifts this Variant left by the amount in another.
-    pub fn shiftLeft(self: Variant, other: Variant) PropertyError!Variant {
+    pub inline fn shiftLeft(self: Variant, other: Variant) PropertyError!Variant {
+        if (self.tag == .int and other.tag == .int and other.data.int >= 0 and other.data.int < 64) {
+            const sh: u6 = @intCast(other.data.int);
+            return .init(i64, @bitCast(@as(u64, @bitCast(self.data.int)) << sh));
+        }
         return evaluate(self, .shift_left, other);
     }
 
     /// Shifts this Variant right by the amount in another.
-    pub fn shiftRight(self: Variant, other: Variant) PropertyError!Variant {
+    pub inline fn shiftRight(self: Variant, other: Variant) PropertyError!Variant {
+        if (self.tag == .int and other.tag == .int and other.data.int >= 0 and other.data.int < 64) {
+            const sh: u6 = @intCast(other.data.int);
+            return .init(i64, self.data.int >> sh);
+        }
         return evaluate(self, .shift_right, other);
     }
 
     /// Bitwise AND of two Variants.
-    pub fn bitAnd(self: Variant, other: Variant) PropertyError!Variant {
+    pub inline fn bitAnd(self: Variant, other: Variant) PropertyError!Variant {
+        if (self.tag == .int and other.tag == .int) {
+            return .init(i64, self.data.int & other.data.int);
+        }
         return evaluate(self, .bit_and, other);
     }
 
     /// Bitwise OR of two Variants.
-    pub fn bitOr(self: Variant, other: Variant) PropertyError!Variant {
+    pub inline fn bitOr(self: Variant, other: Variant) PropertyError!Variant {
+        if (self.tag == .int and other.tag == .int) {
+            return .init(i64, self.data.int | other.data.int);
+        }
         return evaluate(self, .bit_or, other);
     }
 
     /// Bitwise XOR of two Variants.
-    pub fn bitXor(self: Variant, other: Variant) PropertyError!Variant {
+    pub inline fn bitXor(self: Variant, other: Variant) PropertyError!Variant {
+        if (self.tag == .int and other.tag == .int) {
+            return .init(i64, self.data.int ^ other.data.int);
+        }
         return evaluate(self, .bit_xor, other);
     }
 
     /// Bitwise negation of this Variant.
-    pub fn bitNot(self: Variant) PropertyError!Variant {
+    pub inline fn bitNot(self: Variant) PropertyError!Variant {
+        if (self.tag == .int) return .init(i64, ~self.data.int);
         return evaluate(self, .bit_negate, Variant.nil);
     }
 
+    inline fn isScalarLogical(tag: Tag) bool {
+        return tag == .bool or tag == .int or tag == .float;
+    }
+
     /// Logical AND of two Variants.
-    pub fn logicalAnd(self: Variant, other: Variant) PropertyError!Variant {
+    pub inline fn logicalAnd(self: Variant, other: Variant) PropertyError!Variant {
+        if ((isScalarLogical(self.tag) and other.tag.isInlinePod()) or
+            (self.tag == .nil and isScalarLogical(other.tag)))
+        {
+            return .init(bool, self.booleanize() and other.booleanize());
+        }
         return evaluate(self, .@"and", other);
     }
 
     /// Logical OR of two Variants.
-    pub fn logicalOr(self: Variant, other: Variant) PropertyError!Variant {
+    pub inline fn logicalOr(self: Variant, other: Variant) PropertyError!Variant {
+        if ((isScalarLogical(self.tag) or self.tag == .nil) and other.tag.isInlinePod()) {
+            return .init(bool, self.booleanize() or other.booleanize());
+        }
         return evaluate(self, .@"or", other);
     }
 
     /// Logical XOR of two Variants.
-    pub fn logicalXor(self: Variant, other: Variant) PropertyError!Variant {
+    pub inline fn logicalXor(self: Variant, other: Variant) PropertyError!Variant {
+        if ((isScalarLogical(self.tag) and other.tag.isInlinePod()) or
+            (self.tag == .nil and isScalarLogical(other.tag)))
+        {
+            return .init(bool, self.booleanize() != other.booleanize());
+        }
         return evaluate(self, .xor, other);
     }
 
     /// Logical NOT of this Variant.
-    pub fn logicalNot(self: Variant) PropertyError!Variant {
+    pub inline fn logicalNot(self: Variant) PropertyError!Variant {
+        if (self.tag.isInlinePod()) {
+            return .init(bool, !self.booleanize());
+        }
         return evaluate(self, .not, Variant.nil);
     }
 
@@ -383,7 +774,7 @@ pub const Variant = extern struct {
     /// Sets a key on this Variant to a value.
     pub fn set(self: *Variant, key: Variant, value: Variant) PropertyError!void {
         var valid: u8 = 0;
-        raw.variantSet(@ptrCast(&self), @ptrCast(&key), @ptrCast(&value), &valid);
+        raw.variantSet(@ptrCast(self), @ptrCast(&key), @ptrCast(&value), &valid);
         if (valid == 0) return error.InvalidKey;
     }
 
@@ -399,7 +790,7 @@ pub const Variant = extern struct {
     /// Sets a named property on this Variant to a value.
     pub fn setNamed(self: *Variant, key: StringName, value: Variant) PropertyError!void {
         var valid: u8 = 0;
-        raw.variantSetNamed(@ptrCast(&self), @ptrCast(&key), @ptrCast(&value), &valid);
+        raw.variantSetNamed(@ptrCast(self), @ptrCast(&key), @ptrCast(&value), &valid);
         if (valid == 0) return error.InvalidKey;
     }
 
@@ -415,7 +806,7 @@ pub const Variant = extern struct {
     /// Sets a keyed property on this Variant to a value.
     pub fn setKeyed(self: *Variant, key: Variant, value: Variant) PropertyError!void {
         var valid: u8 = 0;
-        raw.variantSetKeyed(@ptrCast(&self), @ptrCast(&key), @ptrCast(&value), &valid);
+        raw.variantSetKeyed(@ptrCast(self), @ptrCast(&key), @ptrCast(&value), &valid);
         if (valid == 0) return error.InvalidKey;
     }
 
@@ -434,7 +825,7 @@ pub const Variant = extern struct {
     pub fn setIndexed(self: *Variant, index: i64, value: Variant) PropertyError!void {
         var valid: u8 = 0;
         var oob: u8 = 0;
-        raw.variantSetIndexed(@ptrCast(&self), index, @ptrCast(&value), &valid, &oob);
+        raw.variantSetIndexed(@ptrCast(self), index, @ptrCast(&value), &valid, &oob);
         if (valid == 0) return error.InvalidOperation;
         if (oob != 0) return error.IndexOutOfBounds;
     }
@@ -468,12 +859,50 @@ pub const Variant = extern struct {
     }
 
     /// Gets the object instance ID from this Variant (if it contains an Object).
-    pub fn getObjectInstanceId(self: Variant) ObjectId {
-        return @fromBackingInt(@intCast(raw.variantGetObjectInstanceId(@ptrCast(&self))));
+    /// Reads the inline `ObjectId` directly matching Godot 4's `Variant::get_object_instance_id()`
+    /// with zero FFI overhead and full compatibility across Godot 4.1+.
+    pub inline fn getObjectInstanceId(self: Variant) ObjectId {
+        if (self.tag != .object) return @fromBackingInt(@as(u64, 0));
+        return self.data.object.id;
+    }
+
+    inline fn floatAbsBits(v: anytype) if (@TypeOf(v) == f32) u32 else u64 {
+        const T = @TypeOf(v);
+        if (T == f32) return @as(u32, @bitCast(v)) & 0x7FFF_FFFF;
+        return @as(u64, @bitCast(v)) & 0x7FFF_FFFF_FFFF_FFFF;
     }
 
     /// Converts this Variant to a boolean.
-    pub fn booleanize(self: Variant) bool {
+    /// Evaluates inline POD tags directly (matching Godot 4 `Variant::booleanize`)
+    /// with branchless bit-masking and zero FFI overhead, falling back to
+    /// `raw.variantBooleanize` for containers/objects.
+    pub inline fn booleanize(self: Variant) bool {
+        return switch (self.tag) {
+            .nil => false,
+            .bool => self.data.bool,
+            .int => self.data.int != 0,
+            .float => floatAbsBits(self.data.float) != 0,
+            .vector2 => (floatAbsBits(self.data.vector2.x) | floatAbsBits(self.data.vector2.y)) != 0,
+            .vector2i => (self.data.vector2i.x | self.data.vector2i.y) != 0,
+            .rect2 => (floatAbsBits(self.data.rect2.position.x) | floatAbsBits(self.data.rect2.position.y) |
+                floatAbsBits(self.data.rect2.size.x) | floatAbsBits(self.data.rect2.size.y)) != 0,
+            .rect2i => (self.data.rect2i.position.x | self.data.rect2i.position.y |
+                self.data.rect2i.size.x | self.data.rect2i.size.y) != 0,
+            .vector3 => (floatAbsBits(self.data.vector3.x) | floatAbsBits(self.data.vector3.y) | floatAbsBits(self.data.vector3.z)) != 0,
+            .vector3i => (self.data.vector3i.x | self.data.vector3i.y | self.data.vector3i.z) != 0,
+            .vector4 => (floatAbsBits(self.data.vector4.x) | floatAbsBits(self.data.vector4.y) |
+                floatAbsBits(self.data.vector4.z) | floatAbsBits(self.data.vector4.w)) != 0,
+            .vector4i => (self.data.vector4i.x | self.data.vector4i.y |
+                self.data.vector4i.z | self.data.vector4i.w) != 0,
+            .color => (floatAbsBits(self.data.color.r) | floatAbsBits(self.data.color.g) | floatAbsBits(self.data.color.b)) != 0 or
+                self.data.color.a != 1.0,
+            .rid => std.mem.readInt(u64, std.mem.asBytes(&self.data.rid)[0..8], .little) != 0,
+            else => booleanizeSlow(self),
+        };
+    }
+
+    noinline fn booleanizeSlow(self: Variant) bool {
+        @branchHint(.cold);
         return raw.variantBooleanize(@ptrCast(&self)) != 0;
     }
 
@@ -567,6 +996,7 @@ pub const Variant = extern struct {
         }
 
         pub fn forType(comptime T: type) Tag {
+            if (comptime typed(T)) return forType(@FieldType(T, "raw"));
             const tag: ?Tag = comptime switch (T) {
                 Aabb => .aabb,
                 Array => .array,
@@ -575,9 +1005,9 @@ pub const Variant = extern struct {
                 Callable => .callable,
                 Color => .color,
                 Dictionary => .dictionary,
-                f64 => .float,
+                f32, f64 => .float,
                 comptime_float => .float,
-                i64 => .int,
+                i8, i16, i32, i64, u8, u16, u32, u64 => .int,
                 comptime_int => .int,
                 NodePath => .node_path,
                 PackedByteArray => .packed_byte_array,
@@ -613,6 +1043,7 @@ pub const Variant = extern struct {
                     }
                     break :blk switch (@typeInfo(T)) {
                         .@"enum" => .int,
+                        .@"union" => |info| if (info.tag_type != null) .dictionary else null,
                         .@"struct" => |info| if (info.backing_integer != null) .int else null,
                         .pointer => |p| if (class.isClassPtr(T)) .object else forType(p.child),
                         .optional => |info| if (class.isClassPtr(info.child)) .object else null,
@@ -653,6 +1084,35 @@ pub const Variant = extern struct {
             return raw.variantCanConvertStrict(@backingInt(from), @backingInt(to)) != 0;
         }
 
+        const inline_pod_mask: u64 = blk: {
+            var m: u64 = 0;
+            for ([_]Tag{
+                .nil,     .bool,       .int,     .float,
+                .vector2, .vector2i,   .rect2,   .rect2i,
+                .vector3, .vector3i,   .vector4, .vector4i,
+                .plane,   .quaternion, .color,   .rid,
+            }) |t| {
+                m |= @as(u64, 1) << @intCast(@backingInt(t));
+            }
+            break :blk m;
+        };
+
+        /// Returns true if this Variant tag is stored inline with no heap pointer
+        /// and no Godot destructor (matches Godot 4 `Variant::needs_deinit == false`).
+        pub inline fn isInlinePod(self: Tag) bool {
+            const idx = @backingInt(self);
+            return idx < 64 and ((inline_pod_mask >> @intCast(idx)) & 1) != 0;
+        }
+
+        /// Returns true if this Variant tag stores a non-refcounted POD math struct
+        /// behind an inline pointer in `Variant.Data` (Transform2d/3d, Aabb, Basis, Projection).
+        pub inline fn isPtrPod(self: Tag) bool {
+            return switch (self) {
+                .transform2d, .transform3d, .aabb, .basis, .projection => true,
+                else => false,
+            };
+        }
+
         /// Returns true if this variant type requires heap allocation when wrapped in a Variant.
         /// Packed arrays use a refcounted wrapper (PackedArrayRef) that cannot be stack-allocated
         /// safely, as Godot may copy the Variant and hold a reference to the wrapper.
@@ -675,7 +1135,7 @@ pub const Variant = extern struct {
 
         /// Returns true if wrapping the given type in a Variant would require heap allocation.
         pub fn allocatesForType(comptime T: type) bool {
-            return forType(T).allocates();
+            return @typeInfo(T) == .@"union" or forType(T).allocates();
         }
     };
 
@@ -690,13 +1150,14 @@ pub const Variant = extern struct {
 
     pub const Data = extern union {
         aabb: *Aabb,
-        array: *Array,
+        // Like String, the payload stores the container's private data handle directly. Wrapping the object address would add another level of indirection.
+        array: Array,
         basis: *Basis,
         bool: bool,
         callable: Callable,
         color: Color,
-        dictionary: *Dictionary,
-        float: if (mem.eql(u8, precision, "double")) f64 else f32,
+        dictionary: Dictionary,
+        float: f64,
         int: i64,
         nil: void,
         node_path: NodePath,
@@ -764,34 +1225,45 @@ pub const Variant = extern struct {
     };
 };
 
-inline fn getVariantFromTypeConstructor(comptime tag: Variant.Tag) Child(c.GDExtensionVariantFromTypeConstructorFunc) {
-    const function = &struct {
-        var _ = .{tag};
-        var function: c.GDExtensionVariantFromTypeConstructorFunc = null;
-    }.function;
+const max_variant_tags = 40;
+const FromTypeFn = Child(c.GDExtensionVariantFromTypeConstructorFunc);
+const ToTypeFn = Child(c.GDExtensionTypeFromVariantConstructorFunc);
 
-    if (function.* == null) {
-        function.* = raw.getVariantFromTypeConstructor(@backingInt(tag));
-    }
+var from_type_ctors: [max_variant_tags]std.atomic.Value(?FromTypeFn) = @splat(.init(null));
+var to_type_ctors: [max_variant_tags]std.atomic.Value(?ToTypeFn) = @splat(.init(null));
 
-    return function.*.?;
+inline fn getVariantFromTypeConstructor(comptime tag: Variant.Tag) FromTypeFn {
+    const idx = comptime @backingInt(tag);
+    if (from_type_ctors[idx].load(.acquire)) |func| return func;
+    return resolveFromTypeCtor(idx);
 }
 
-inline fn getVariantToTypeConstructor(comptime tag: Variant.Tag) Child(c.GDExtensionTypeFromVariantConstructorFunc) {
-    const function = &struct {
-        var _ = .{tag};
-        var function: c.GDExtensionTypeFromVariantConstructorFunc = null;
-    }.function;
+noinline fn resolveFromTypeCtor(idx: u32) FromTypeFn {
+    @branchHint(.cold);
+    const resolved = raw.getVariantFromTypeConstructor(idx).?;
+    from_type_ctors[idx].store(resolved, .release);
+    return resolved;
+}
 
-    if (function.* == null) {
-        function.* = raw.getVariantToTypeConstructor(@backingInt(tag));
-    }
+inline fn getVariantToTypeConstructor(comptime tag: Variant.Tag) ToTypeFn {
+    const idx = comptime @backingInt(tag);
+    if (to_type_ctors[idx].load(.acquire)) |func| return func;
+    return resolveToTypeCtor(idx);
+}
 
-    return function.*.?;
+noinline fn resolveToTypeCtor(idx: u32) ToTypeFn {
+    @branchHint(.cold);
+    const resolved = raw.getVariantToTypeConstructor(idx).?;
+    to_type_ctors[idx].store(resolved, .release);
+    return resolved;
 }
 
 const has_packed_vector4_array = @hasDecl(gdzig.builtin, "PackedVector4Array");
 const PackedVector4Array = if (has_packed_vector4_array) gdzig.builtin.PackedVector4Array else void;
+
+fn typed(comptime T: type) bool {
+    return property_hint.isTypedArray(T) or property_hint.isTypedDictionary(T);
+}
 
 test "forType" {
     const pairs = .{
@@ -861,6 +1333,99 @@ test "forType comptime" {
     }
 }
 
+test "inline POD Variant init/as/deinit/clone and ptr/constPtr" {
+    var vi = Variant.init(i64, -123456789);
+    try testing.expectEqual(@intFromPtr(&vi), @intFromPtr(vi.ptr()));
+    try testing.expectEqual(@intFromPtr(&vi), @intFromPtr(vi.constPtr()));
+    try testing.expectEqual(@as(i64, -123456789), vi.as(i64).?);
+    try testing.expectEqual(@as(i64, -123456789), vi.clone().as(i64).?);
+    vi.deinit();
+
+    const vf = Variant.init(f64, 3.141592653589793);
+    try testing.expectEqual(@as(f64, 3.141592653589793), vf.as(f64).?);
+    try testing.expectEqual(@as(f64, 3.141592653589793), Variant.wrap(f64, &@as(f64, 3.141592653589793)).as(f64).?);
+    vf.deinit();
+
+    const vb = Variant.init(bool, true);
+    try testing.expect(vb.as(bool).?);
+    vb.deinit();
+
+    const vv = Variant.init(Vector3, .{ .x = 1.25, .y = -2.5, .z = 3.75 });
+    try testing.expectEqual(Vector3{ .x = 1.25, .y = -2.5, .z = 3.75 }, vv.as(Vector3).?);
+    vv.deinit();
+
+    const vc = Variant.init(Color, .{ .r = 0.25, .g = 0.5, .b = 0.75, .a = 1.0 });
+    try testing.expectEqual(Color{ .r = 0.25, .g = 0.5, .b = 0.75, .a = 1.0 }, vc.as(Color).?);
+    vc.deinit();
+
+    // Zero-FFI POD booleanize & equality semantics (matching Godot 4).
+    try testing.expect(!Variant.nil.booleanize());
+    try testing.expect(!Variant.init(i64, 0).booleanize());
+    try testing.expect(Variant.init(i64, -7).booleanize());
+    try testing.expect(!Variant.init(f64, -0.0).booleanize());
+    try testing.expect(Variant.init(f64, std.math.nan(f64)).booleanize());
+    try testing.expect(!Variant.init(Color, .{ .r = 0, .g = 0, .b = 0, .a = 1 }).booleanize());
+    try testing.expect(Variant.init(Color, .{ .r = 0, .g = 0, .b = 0, .a = 0 }).booleanize());
+
+    try testing.expect(Variant.init(i64, 42).eql(Variant.init(i64, 42)));
+    try testing.expect(Variant.init(i64, 42).eql(Variant.init(f64, 42.0)));
+    try testing.expect(Variant.init(f64, -0.0).eql(Variant.init(f64, 0.0)));
+    try testing.expect(!Variant.init(f64, std.math.nan(f64)).eql(Variant.init(f64, std.math.nan(f64))));
+    try testing.expect(!Variant.init(i64, 1).eql(Variant.init(bool, true)));
+    try testing.expect(Variant.init(Vector3, .{ .x = 1, .y = 2, .z = 3 }).eql(Variant.init(Vector3, .{ .x = 1, .y = 2, .z = 3 })));
+    try testing.expect(Variant.init(i64, 1).notEql(Variant.init(i64, 2)));
+
+    // Zero-FFI pointer-POD Variant.as for Transform3d / Basis / Aabb.
+    var xf: Transform3d = .identity;
+    xf.origin = .{ .x = 9, .y = -3, .z = 4 };
+    const vxf = Variant.wrap(Transform3d, &xf);
+    try testing.expectEqual(xf.origin, vxf.as(Transform3d).?.origin);
+}
+
+test "inline POD Variant operators and getObjectInstanceId" {
+    @setEvalBranchQuota(10_000);
+    // Zero-FFI comparison, arithmetic, bitwise, logical, StringName eql & getObjectInstanceId.
+    try testing.expect(Variant.init(i64, 10).lessThan(Variant.init(i64, 20)));
+    try testing.expect(Variant.init(i64, 10).lessThan(Variant.init(f64, 10.5)));
+    try testing.expect(!Variant.init(f64, std.math.nan(f64)).lessThan(Variant.init(f64, 1.0)));
+    try testing.expect(Variant.init(Vector3, .{ .x = 1, .y = 2, .z = 3 }).lessThan(Variant.init(Vector3, .{ .x = 1, .y = 2, .z = 4 })));
+    try testing.expectEqual(@as(i64, 17), (try Variant.init(i64, 10).add(Variant.init(i64, 7))).as(i64).?);
+    try testing.expectEqual(@as(f64, 12.5), (try Variant.init(i64, 10).add(Variant.init(f64, 2.5))).as(f64).?);
+    try testing.expectEqual(@as(i64, 3), (try Variant.init(i64, 10).div(Variant.init(i64, 3))).as(i64).?);
+    try testing.expectError(error.InvalidOperation, Variant.init(i64, 10).div(Variant.init(i64, 0)));
+    try testing.expectEqual(@as(i64, -10), (try Variant.init(i64, 10).neg()).as(i64).?);
+    try testing.expectEqual(@as(i64, 0x0F), (try Variant.init(i64, 0xFF).bitAnd(Variant.init(i64, 0x0F))).as(i64).?);
+    try testing.expectEqual(@as(i64, 16), (try Variant.init(i64, 1).shiftLeft(Variant.init(i64, 4))).as(i64).?);
+    try testing.expect(!(try Variant.init(bool, true).logicalAnd(Variant.init(bool, false))).as(bool).?);
+    try testing.expect((try Variant.init(bool, false).logicalNot()).as(bool).?);
+    try testing.expect(!(try Variant.nil.logicalAnd(Variant.init(bool, true))).as(bool).?);
+    try testing.expect((try Variant.nil.logicalOr(Variant.init(i64, 5))).as(bool).?);
+    try testing.expect((try Variant.init(i64, 0).logicalXor(Variant.init(f64, 1.5))).as(bool).?);
+    try testing.expectEqual(@as(u64, 0), @backingInt(Variant.init(i64, 9).getObjectInstanceId()));
+    const fake_obj_var: Variant = .{
+        .tag = .object,
+        .data = .{ .object = .{ .id = @fromBackingInt(@intCast(777)), .object = @ptrFromInt(0x1000) } },
+    };
+    try testing.expectEqual(@as(u64, 777), @backingInt(fake_obj_var.getObjectInstanceId()));
+    try testing.expect(fake_obj_var.eql(fake_obj_var));
+    try testing.expect(!fake_obj_var.notEql(fake_obj_var));
+}
+
+test "integer and floating-point Variant values preserve narrow values and return null when extraction is out of range" {
+    const expect = std.testing.expect;
+    inline for (.{ i8, u8, i16, u16, i32, u32, i64, u64 }) |T| {
+        const max = std.math.maxInt(T);
+        const v = Variant.init(T, max);
+        try expect(v.tag == .int and v.as(T).? == max);
+        if (@bitSizeOf(T) < 64) {
+            try expect(Variant.init(i64, max + 1).as(T) == null);
+            try expect(Variant.init(i64, std.math.minInt(T) - 1).as(T) == null);
+        }
+    }
+    try expect(Variant.init(f32, 1.25).as(f64).? == 1.25);
+    try expect(Variant.init(f64, 1.0e100).as(f32) == null);
+}
+
 const std = @import("std");
 const Atomic = std.atomic.Value;
 const Child = std.meta.Child;
@@ -873,16 +1438,17 @@ const c = @import("gdextension");
 
 const gdzig = @import("gdzig");
 const raw = &gdzig.raw;
-const CallError = gdzig.CallError;
-const PropertyError = gdzig.PropertyError;
-const CallResult = gdzig.class.ClassDb.CallResult;
 const Aabb = gdzig.builtin.Aabb;
 const Array = gdzig.builtin.Array;
 const Basis = gdzig.builtin.Basis;
 const Callable = gdzig.builtin.Callable;
+const CallError = gdzig.CallError;
+const CallResult = gdzig.class.ClassDb.CallResult;
+const class = gdzig.class;
 const Color = gdzig.builtin.Color;
 const Dictionary = gdzig.builtin.Dictionary;
 const NodePath = gdzig.builtin.NodePath;
+const Object = gdzig.class.Object;
 const PackedByteArray = gdzig.builtin.PackedByteArray;
 const PackedColorArray = gdzig.builtin.PackedColorArray;
 const PackedFloat32Array = gdzig.builtin.PackedFloat32Array;
@@ -894,9 +1460,11 @@ const PackedVector2Array = gdzig.builtin.PackedVector2Array;
 const PackedVector3Array = gdzig.builtin.PackedVector3Array;
 const Plane = gdzig.builtin.Plane;
 const Projection = gdzig.builtin.Projection;
+const PropertyError = gdzig.PropertyError;
 const Quaternion = gdzig.builtin.Quaternion;
 const Rect2 = gdzig.builtin.Rect2;
 const Rect2i = gdzig.builtin.Rect2i;
+const RefCounted = gdzig.class.RefCounted;
 const Rid = gdzig.builtin.Rid;
 const Signal = gdzig.builtin.Signal;
 const String = gdzig.builtin.String;
@@ -909,9 +1477,10 @@ const Vector3 = gdzig.builtin.Vector3;
 const Vector3i = gdzig.builtin.Vector3i;
 const Vector4 = gdzig.builtin.Vector4;
 const Vector4i = gdzig.builtin.Vector4i;
-const Object = gdzig.class.Object;
-const RefCounted = gdzig.class.RefCounted;
-const class = gdzig.class;
+
+const property_hint = @import("../extension/property_hint.zig");
 
 const slot = @import("../slot.zig");
 const SlotType = slot.Type;
+
+const tagged_union = @import("tagged_union.zig");

@@ -7,6 +7,7 @@ input: Dir,
 output: Dir,
 precision: Precision,
 verbosity: Verbosity,
+documentation: Documentation = .brief,
 io: Io,
 godot_compatibility_minimum: ?Version = null,
 compatibility_path: []const u8 = build_options.compatibility,
@@ -22,6 +23,8 @@ pub const Arch = enum(u8) {
     @"64" = 64,
 };
 
+pub const Documentation = enum { brief, full, none };
+
 pub const Verbosity = enum {
     quiet,
     verbose,
@@ -35,11 +38,12 @@ pub const Arguments = struct {
     arch: Arch,
     precision: Precision,
     verbosity: Verbosity,
+    documentation: Documentation = .brief,
     godot_compatibility_minimum: ?Version = null,
     compatibility: ?[]const u8 = null,
 };
 
-pub const usage = "Usage: gdzig-bindgen --gdextension-interface=<header> --extension-api=<json> --input=<mixins> --output=<bindings> --precision=<float|double> --architecture=<32|64> [--compatibility=<manifest.zon>] [--verbosity=<quiet|verbose>] [--godot-compatibility-minimum=<major.minor[.patch]>]\n";
+pub const usage = "Usage: gdzig-bindgen --gdextension-interface=<header> --extension-api=<json> --input=<mixins> --output=<bindings> --precision=<float|double> --architecture=<32|64> [--binding-docs=<brief|full|none>] [--compatibility=<manifest.zon>] [--verbosity=<quiet|verbose>] [--godot-compatibility-minimum=<major.minor[.patch]>]\n";
 
 /// Validate named values without opening files. Returned paths borrow from args.
 pub fn fromArgs(args: *Args) !Arguments {
@@ -64,6 +68,7 @@ pub fn fromArgs(args: *Args) !Arguments {
             else => error.MissingArchitecture,
         },
         .verbosity = (args.optional(Verbosity, "verbosity") catch return error.InvalidVerbosity) orelse .quiet,
+        .documentation = (args.optional(Documentation, "binding-docs") catch return error.InvalidDocumentation) orelse .brief,
         .godot_compatibility_minimum = minimum,
         .compatibility = try args.optional([]const u8, "compatibility"),
     };
@@ -89,6 +94,7 @@ pub fn load(io: Io, arguments: Arguments) !Config {
         .output = output,
         .precision = arguments.precision,
         .verbosity = arguments.verbosity,
+        .documentation = arguments.documentation,
         .io = io,
         .godot_compatibility_minimum = arguments.godot_compatibility_minimum,
         .compatibility_path = arguments.compatibility orelse build_options.compatibility,
@@ -175,6 +181,17 @@ test "named bindgen options accept arbitrary ordering" {
     try std.testing.expectEqual(Arch.@"64", arguments.arch);
     try std.testing.expectEqual(Precision.float, arguments.precision);
     try std.testing.expectEqual(Verbosity.quiet, arguments.verbosity);
+    try std.testing.expectEqual(Documentation.brief, arguments.documentation);
+}
+
+test "binding docs support full and omitted modes and reject misspellings" {
+    const base = [_][]const u8{ "bindgen", "--output=bindings", "--input=mixins", "--architecture=64", "--precision=float", "--extension-api=api.json", "--gdextension-interface=interface.h" };
+    inline for (.{ Documentation.full, Documentation.none }) |mode| {
+        var args: Args = try .initSlice(std.testing.allocator, &(base ++ .{"--binding-docs=" ++ @tagName(mode)}));
+        defer args.deinit(std.testing.allocator);
+        try std.testing.expectEqual(mode, (try fromArgs(&args)).documentation);
+    }
+    try std.testing.expectError(error.InvalidDocumentation, testArguments(&(base ++ .{"--binding-docs=other"})));
 }
 
 test "precision and architecture select all four API layouts" {

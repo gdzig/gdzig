@@ -29,6 +29,9 @@ fn entrypoint(
         .get_proc_address = get_proc_address.?,
         .library = library.?,
     }) catch return 0;
+    // Reset the default async scheduler on every load, so hot reload does not reuse Callables,
+    // Futures, or background thread slots from the old DLL.
+    if (@hasDecl(gdzig, "async")) gdzig.async.reset();
     registry = .init(gdzig.engine_allocator);
     extension.register(&registry);
 
@@ -48,9 +51,21 @@ fn enter(_: ?*anyopaque, level: gdzig.c.GDExtensionInitializationLevel) callconv
 fn exit(_: ?*anyopaque, level: gdzig.c.GDExtensionInitializationLevel) callconv(.c) void {
     if (level < @backingInt(options.minimum_initialization_level)) return;
 
-    registry.exit(@fromBackingInt(@intCast(level)));
-    if (level == @backingInt(options.minimum_initialization_level)) {
+    const min_level = @backingInt(options.minimum_initialization_level);
+    if (level == min_level) {
+        // Stop async callbacks and background workers first, then unregister classes and free the registry, so that
+        // no thread or Callable still executes code from this module when the DLL is unloaded.
+        if (@hasDecl(gdzig, "async")) gdzig.async.shutdown();
         if (@hasDecl(extension, "unregister")) extension.unregister(&registry);
+    }
+
+    registry.exit(@fromBackingInt(@intCast(level)));
+
+    if (level == min_level) {
+        if (@hasDecl(gdzig.extension, "virtual_error")) {
+            gdzig.extension.virtual_error.installPrintErrorWithMessage(null);
+        }
+        if (@hasDecl(gdzig.extension, "DestroyInstanceBinding")) gdzig.extension.DestroyInstanceBinding.cleanup();
         registry.deinit();
     }
 }
@@ -91,8 +106,8 @@ test "extension entrypoint registers classes again after exit" {
 }
 
 test "instance bindings outlive a reload" {
+    // DestroyInstanceBinding is a thread-local guard here, not an engine instance binding.
     inline for (.{
-        gdzig.extension.DestroyInstanceBinding,
         gdzig.extension.PropertyListInstanceBinding,
     }) |Binding| {
         const create = Binding.callbacks.create_callback.?;

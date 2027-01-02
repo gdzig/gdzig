@@ -10,7 +10,14 @@ noinline fn poisonStack() void {
 
 test "call builtin method with void return type" {
     var arr: Array = .init();
+    defer arr.deinit();
+
+    // set only replaces an existing element. Allocate the slot first, then read the result back, to make sure the call actually took effect.
+    try testing.expectEqual(@as(i64, 0), arr.resize(1));
     arr.set(0, .init(bool, true));
+    const value = arr.get(0);
+    defer value.deinit();
+    try testing.expect(value.as(bool).?);
 }
 
 test "default values for basic and flag types" {

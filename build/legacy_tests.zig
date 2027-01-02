@@ -29,6 +29,13 @@ pub fn add(b: *std.Build, bindgen: *std.Build.Step.Compile) *std.Build.Step {
         step.dependOn(&b.addRunArtifact(tests).step);
     }
 
+    // Zig implements abort with exit code 3 on Windows; other hosts use SIGABRT.
+    // The panic text still has to be checked as well, so an unrelated abnormal exit is not treated as a pass.
+    const abort_term: std.process.Child.Term = if (b.graph.host.result.os.tag == .windows)
+        .{ .exited = 3 }
+    else
+        .{ .signal = .ABRT };
+
     // Inside-range calls exercise their own old hash and its lazy cache.
     for ([_][]const u8{
         "default-valid.zig",
@@ -47,12 +54,12 @@ pub fn add(b: *std.Build, bindgen: *std.Build.Step.Compile) *std.Build.Step {
         });
         const run = b.addRunArtifact(executable);
         if (std.mem.eql(u8, name, "default-rejected.zig")) {
-            run.addCheck(.{ .expect_term = .{ .signal = .ABRT } });
+            run.addCheck(.{ .expect_term = abort_term });
             run.expectStdErrMatch(
                 "Probe.probe_4_6_legacy is only valid on Godot [4.6.0, 4.7.0); running 4.7.2",
             );
         } else if (std.mem.eql(u8, name, "dispatch-panic.zig")) {
-            run.addCheck(.{ .expect_term = .{ .signal = .ABRT } });
+            run.addCheck(.{ .expect_term = abort_term });
             run.expectStdErrMatch(missing_shim_message);
         }
         step.dependOn(&run.step);

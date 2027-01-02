@@ -8,21 +8,98 @@ pub fn VTable(comptime T: type, comptime method_names: anytype) type {
         // C calling convention wrapper for Godot
         const CCallVirtual = fn (self: *T, args: [*]const *const anyopaque, ret: *anyopaque) callconv(.c) void;
         const implemented_count = countImplemented();
+        const Entry = struct {
+            key: [:0]const u8,
+            func: c.GDExtensionClassCallVirtual,
+        };
+        const entries: [implemented_count]Entry = blk: {
+            var list: [implemented_count]Entry = undefined;
+            var idx: usize = 0;
+            for (method_names) |method_name| {
+                if (findMethod(method_name)) |wrapper| {
+                    list[idx] = .{
+                        .key = casez.comptimeConvert(godot_case.virtual_method, method_name),
+                        .func = wrapper,
+                    };
+                    idx += 1;
+                }
+            }
+            break :blk list;
+        };
         const map: std.StaticStringMap(c.GDExtensionClassCallVirtual) = .initComptime(blk: {
             var kvs: [implemented_count]struct {
                 []const u8,
                 c.GDExtensionClassCallVirtual,
             } = undefined;
-            var idx: usize = 0;
-            for (method_names) |method_name| {
-                if (findMethod(method_name)) |wrapper| {
-                    // Convert _camelCase method name to _snake_case for lookup key
-                    kvs[idx] = .{ casez.comptimeConvert(godot_case.virtual_method, method_name), wrapper };
-                    idx += 1;
-                }
+            for (entries, 0..) |entry, i| {
+                kvs[i] = .{ entry.key, entry.func };
             }
             break :blk &kvs;
         });
+
+        // O(1) interned StringName handle table: avoids String.fromStringName + toLatin1Buf + deinit on every get_virtual query.
+        const HandleBits = @TypeOf(gdzig.builtin.StringName.empty.rawBits());
+        const SnSlot = struct {
+            handle: HandleBits = 0,
+            func: c.GDExtensionClassCallVirtual = null,
+        };
+        const sn_table_cap: usize = if (implemented_count == 0) 1 else std.math.ceilPowerOfTwoAssert(usize, @max(implemented_count * 2, 4));
+        const sn_table_mask: usize = sn_table_cap - 1;
+        const sn_hash_shift: std.math.Log2Int(HandleBits) = if (sn_table_cap <= 1)
+            0
+        else
+            @intCast(@as(usize, @bitSizeOf(HandleBits)) - @ctz(sn_table_cap));
+        var sn_table: [sn_table_cap]SnSlot = @splat(.{});
+        // 0 = uninitialized, 1 = initializing, 2 = ready
+        var sn_state: std.atomic.Value(u8) = .init(0);
+
+        noinline fn initStringNameTable() void {
+            @branchHint(.cold);
+            if (comptime implemented_count == 0) return;
+            if (sn_state.cmpxchgStrong(0, 1, .acquire, .acquire) == null) {
+                var local: [sn_table_cap]SnSlot = @splat(.{});
+                inline for (entries) |entry| {
+                    const sn = gdzig.builtin.StringName.fromComptimeLatin1(entry.key);
+                    const handle = sn.rawBits();
+                    if (handle != 0) {
+                        var slot_idx = hashHandle(handle);
+                        while (local[slot_idx].handle != 0 and local[slot_idx].handle != handle) {
+                            slot_idx = (slot_idx + 1) & sn_table_mask;
+                        }
+                        local[slot_idx] = .{ .handle = handle, .func = entry.func };
+                    }
+                }
+                sn_table = local;
+                sn_state.store(2, .release);
+                return;
+            }
+            while (sn_state.load(.acquire) != 2) {
+                std.atomic.spinLoopHint();
+            }
+        }
+
+        inline fn hashHandle(handle: HandleBits) usize {
+            if (@bitSizeOf(HandleBits) == 64) {
+                return @intCast(((handle >> 3) *% 0x9E3779B97F4A7C15) >> sn_hash_shift);
+            }
+            return @intCast(((handle >> 2) *% 0x9E3779B9) >> sn_hash_shift);
+        }
+
+        /// O(1) virtual method lookup directly from an interned Godot `StringName` pointer
+        /// with zero temporary `String` allocations and zero FFI calls on cache hit.
+        pub inline fn getByStringName(name: *const gdzig.builtin.StringName) c.GDExtensionClassCallVirtual {
+            if (comptime implemented_count == 0) return null;
+            if (sn_state.load(.acquire) != 2) initStringNameTable();
+            const target = name.rawBits();
+            if (target == 0) return null;
+            var slot_idx = hashHandle(target);
+            while (true) {
+                const entry = sn_table[slot_idx];
+                if (entry.handle == target) return entry.func;
+                if (entry.handle == 0) return null;
+                slot_idx = (slot_idx + 1) & sn_table_mask;
+            }
+        }
 
         fn countImplemented() usize {
             @setEvalBranchQuota(20000);
@@ -39,9 +116,8 @@ pub fn VTable(comptime T: type, comptime method_names: anytype) type {
                 if (@hasDecl(Owner, method_name)) {
                     const method = @field(Owner, method_name);
                     const FnType = @TypeOf(method);
-                    const fn_info = @typeInfo(FnType).@"fn";
-                    const ReturnType = fn_info.return_type orelse void;
                     const param_types = @typeInfo(FnType).@"fn".param_types;
+                    const method_name_z = comptime sentinelSlice(method_name);
 
                     const param_count = param_types.len;
                     if (param_count == 1) {
@@ -49,12 +125,7 @@ pub fn VTable(comptime T: type, comptime method_names: anytype) type {
                         const Wrapper = struct {
                             fn call(p_instance: c.GDExtensionClassInstancePtr, _: [*]const c.GDExtensionConstTypePtr, p_ret: c.GDExtensionTypePtr) callconv(.c) void {
                                 const instance: *Owner = @ptrCast(@alignCast(p_instance));
-                                if (ReturnType == void) {
-                                    method(instance);
-                                } else {
-                                    const result = method(instance);
-                                    ptrcall.writeReturn(ReturnType, p_ret, result);
-                                }
+                                virtual_error.callAndMarshal(Owner, method_name_z, method, ptrcall.writeReturn, .{instance}, p_ret);
                             }
                         };
                         return @ptrCast(&Wrapper.call);
@@ -67,14 +138,29 @@ pub fn VTable(comptime T: type, comptime method_names: anytype) type {
                                 args[0] = instance;
                                 inline for (1..param_count) |j| {
                                     const Arg = param_types[j].?;
-                                    args[j] = ptrcall.readArg(Arg, p_args[j - 1]);
+                                    const slot = ptrcall.argSlot(p_args, j - 1);
+                                    if (comptime class.isClassPtr(Arg) or class.isNullableClassPtr(Arg)) {
+                                        const object: ?*gdzig.class.Object = if (slot) |present|
+                                            if (comptime class.isRefCountedPtr(Arg))
+                                                @ptrCast(@alignCast(gdzig.raw.refGetObject(@ptrCast(present))))
+                                            else
+                                                ptrcall.readArg(?*gdzig.class.Object, present)
+                                        else
+                                            null;
+                                        if (object) |ptr| {
+                                            const typed = class.downcast(class.ClassPtrOf(Arg), ptr) orelse return;
+                                            args[j] = @as(Arg, typed);
+                                        } else if (comptime class.isNullableClassPtr(Arg)) {
+                                            args[j] = null;
+                                        } else {
+                                            return;
+                                        }
+                                    } else {
+                                        const present = slot orelse return;
+                                        args[j] = ptrcall.readArg(Arg, present);
+                                    }
                                 }
-                                if (ReturnType == void) {
-                                    @call(.always_inline, method, args);
-                                } else {
-                                    const result = @call(.always_inline, method, args);
-                                    ptrcall.writeReturn(ReturnType, p_ret, result);
-                                }
+                                virtual_error.callAndMarshal(Owner, method_name_z, method, ptrcall.writeReturn, args, p_ret);
                             }
                         };
                         return @ptrCast(&Wrapper.call);
@@ -84,11 +170,20 @@ pub fn VTable(comptime T: type, comptime method_names: anytype) type {
             return null;
         }
 
-        pub fn has(name: []const u8) bool {
+        fn sentinelSlice(comptime s: []const u8) [:0]const u8 {
+            var buf: [s.len:0]u8 = undefined;
+            @memcpy(buf[0..s.len], s);
+            const final = buf;
+            return &final;
+        }
+
+        pub inline fn has(name: []const u8) bool {
+            if (comptime implemented_count == 0) return false;
             return map.has(name);
         }
 
-        pub fn get(name: []const u8) c.GDExtensionClassCallVirtual {
+        pub inline fn get(name: []const u8) c.GDExtensionClassCallVirtual {
+            if (comptime implemented_count == 0) return null;
             return map.get(name) orelse null;
         }
 
@@ -349,6 +444,61 @@ test "VTable ptrcall marshals virtual returns at engine width" {
     }
 }
 
+test "VTable captures error-returning virtuals and writes safe defaults at engine width" {
+    const Fallible = struct {
+        fail: bool = true,
+
+        pub fn _failVoid(self: *@This()) !void {
+            if (self.fail) return error.VirtualVoidFailed;
+        }
+
+        pub fn _failI32(self: *@This()) !i32 {
+            if (self.fail) return error.VirtualIntFailed;
+            return 77;
+        }
+
+        pub fn _failWithArg(self: *@This(), x: i32) !i32 {
+            if (self.fail) return error.VirtualArgFailed;
+            return x * 3;
+        }
+    };
+
+    const FallibleVTable = VTable(Fallible, .{ "_failVoid", "_failI32", "_failWithArg" });
+    var instance: Fallible = .{ .fail = true };
+    const instance_ptr: c.GDExtensionClassInstancePtr = @ptrCast(&instance);
+    var no_args: [0]c.GDExtensionConstTypePtr = .{};
+
+    const prev_sink = virtual_error.setThreadSink(null);
+    defer _ = virtual_error.setThreadSink(prev_sink);
+    virtual_error.clearLastError();
+
+    // Error-returning !void virtual records error cleanly.
+    FallibleVTable.get("_fail_void").?(instance_ptr, &no_args, null);
+    try std.testing.expectEqual(error.VirtualVoidFailed, virtual_error.takeLastError().?.err);
+
+    // Error-returning !i32 writes full-width 0 into return slot.
+    var ret_i32: [8]u8 align(8) = @splat(0xAA);
+    FallibleVTable.get("_fail_i32").?(instance_ptr, &no_args, @ptrCast(&ret_i32));
+    try std.testing.expectEqual(@as(i64, 0), std.mem.readInt(i64, &ret_i32, .little));
+    try std.testing.expectEqual(error.VirtualIntFailed, virtual_error.takeLastError().?.err);
+
+    // Error-returning multi-arg virtual writes full-width 0 on error and value on success.
+    var arg_slot: [8]u8 align(8) = @splat(0xAA);
+    std.mem.writeInt(i64, &arg_slot, 14, .little);
+    var args: [1]c.GDExtensionConstTypePtr = .{@ptrCast(&arg_slot)};
+
+    var ret_arg: [8]u8 align(8) = @splat(0xAA);
+    FallibleVTable.get("_fail_with_arg").?(instance_ptr, &args, @ptrCast(&ret_arg));
+    try std.testing.expectEqual(@as(i64, 0), std.mem.readInt(i64, &ret_arg, .little));
+    try std.testing.expectEqual(error.VirtualArgFailed, virtual_error.takeLastError().?.err);
+
+    instance.fail = false;
+    FallibleVTable.get("_fail_with_arg").?(instance_ptr, &args, @ptrCast(&ret_arg));
+    try std.testing.expectEqual(@as(i64, 42), std.mem.readInt(i64, &ret_arg, .little));
+    try std.testing.expect(virtual_error.lastError() == null);
+}
+
+
 const std = @import("std");
 
 const casez = @import("casez");
@@ -362,5 +512,7 @@ const gdzig = @import("gdzig");
 const class = gdzig.class;
 
 const compat = @import("../compat.zig");
+
+const virtual_error = @import("../extension/virtual_error.zig");
 
 const ptrcall = @import("ptrcall.zig");
