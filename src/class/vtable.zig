@@ -38,13 +38,17 @@ pub fn VTable(comptime T: type, comptime method_names: anytype) type {
         });
 
         // O(1) interned StringName handle table: avoids String.fromStringName + toLatin1Buf + deinit on every get_virtual query.
+        const HandleBits = @TypeOf(gdzig.builtin.StringName.empty.rawBits());
         const SnSlot = struct {
-            handle: usize = 0,
+            handle: HandleBits = 0,
             func: c.GDExtensionClassCallVirtual = null,
         };
         const sn_table_cap: usize = if (implemented_count == 0) 1 else std.math.ceilPowerOfTwoAssert(usize, @max(implemented_count * 2, 4));
         const sn_table_mask: usize = sn_table_cap - 1;
-        const sn_hash_shift: u6 = @intCast(@bitSizeOf(usize) - @ctz(sn_table_cap));
+        const sn_hash_shift: std.math.Log2Int(HandleBits) = if (sn_table_cap <= 1)
+            0
+        else
+            @intCast(@as(usize, @bitSizeOf(HandleBits)) - @ctz(sn_table_cap));
         var sn_table: [sn_table_cap]SnSlot = @splat(.{});
         // 0 = uninitialized, 1 = initializing, 2 = ready
         var sn_state: std.atomic.Value(u8) = .init(0);
@@ -74,11 +78,11 @@ pub fn VTable(comptime T: type, comptime method_names: anytype) type {
             }
         }
 
-        inline fn hashHandle(handle: usize) usize {
-            if (@bitSizeOf(usize) == 64) {
-                return ((handle >> 3) *% 0x9E3779B97F4A7C15) >> sn_hash_shift;
+        inline fn hashHandle(handle: HandleBits) usize {
+            if (@bitSizeOf(HandleBits) == 64) {
+                return @intCast(((handle >> 3) *% 0x9E3779B97F4A7C15) >> sn_hash_shift);
             }
-            return ((handle >> 2) *% 0x9E3779B9) >> sn_hash_shift;
+            return @intCast(((handle >> 2) *% 0x9E3779B9) >> sn_hash_shift);
         }
 
         /// O(1) virtual method lookup directly from an interned Godot `StringName` pointer
