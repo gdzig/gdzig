@@ -20,37 +20,68 @@ pub inline fn fromLatin1(str: [:0]const u8, is_static: bool) StringName {
 /// Creates a StringName from a comptime Latin-1 encoded C string.
 ///
 /// The string is treated as static and the result is cached per unique string
-/// in a single atomic word so hot-path hits require only one acquire load.
+/// in a single atomic word when `StringName` fits in `usize`, falling back to
+/// an atomic publication flag when bindings are wider than the target pointer
+/// (for example `wasm32-emscripten` built with default `-Darch=64`).
 pub inline fn fromComptimeLatin1(comptime str: [:0]const u8) StringName {
     if (comptime str.len == 0) return .empty;
+    if (comptime @sizeOf(StringName) <= @sizeOf(usize)) {
+        const S = struct {
+            const key = str;
+            var slot: std.atomic.Value(RawBits) = .init(0);
+        };
+        const bits = S.slot.load(.acquire);
+        if (bits != 0) {
+            return .{ ._ = std.mem.toBytes(bits) };
+        }
+        return initComptimeLatin1Slow(str, &S.slot);
+    }
     const S = struct {
         const key = str;
-        var slot: std.atomic.Value(usize) = .init(0);
+        var value: StringName = undefined;
+        var state: std.atomic.Value(u8) = .init(0);
     };
-    const bits = S.slot.load(.acquire);
-    if (bits != 0) {
-        return .{ ._ = std.mem.toBytes(bits) };
-    }
-    return initComptimeLatin1Slow(str, &S.slot);
+    if (S.state.load(.acquire) == 2) return S.value;
+    return initComptimeLatin1WideSlow(str, &S.value, &S.state);
 }
+
+const RawBits = @Int(.unsigned, @sizeOf(StringName) * 8);
 
 /// Returns the opaque handle bits stored inside this `StringName` without
 /// assuming alignment stronger than `@alignOf(StringName)`.
-pub inline fn rawBits(self: StringName) usize {
-    comptime std.debug.assert(@sizeOf(StringName) == @sizeOf(usize));
-    return std.mem.bytesToValue(usize, &self._);
+pub inline fn rawBits(self: StringName) RawBits {
+    return std.mem.bytesToValue(RawBits, &self._);
 }
 
-noinline fn initComptimeLatin1Slow(str: [:0]const u8, slot: *std.atomic.Value(usize)) StringName {
-    @branchHint(.cold);
+fn createComptimeLatin1(str: [:0]const u8) StringName {
     var created: StringName = undefined;
     if (raw.stringNameNewWithLatin1Chars) |func| {
         func(@ptrCast(&created), @ptrCast(str.ptr), 1);
     } else {
         created = viaString(str);
     }
+    return created;
+}
+
+noinline fn initComptimeLatin1Slow(str: [:0]const u8, slot: *std.atomic.Value(RawBits)) StringName {
+    @branchHint(.cold);
+    const created = createComptimeLatin1(str);
     const bits = created.rawBits();
     if (bits != 0) slot.store(bits, .release);
+    return created;
+}
+
+noinline fn initComptimeLatin1WideSlow(
+    str: [:0]const u8,
+    slot: *StringName,
+    state: *std.atomic.Value(u8),
+) StringName {
+    @branchHint(.cold);
+    const created = createComptimeLatin1(str);
+    if (created.rawBits() != 0 and state.cmpxchgStrong(0, 1, .acquire, .monotonic) == null) {
+        slot.* = created;
+        state.store(2, .release);
+    }
     return created;
 }
 
