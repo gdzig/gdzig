@@ -191,7 +191,7 @@ pub const Variant = extern struct {
     }
 
     pub fn ptr(self: *Variant) *anyopaque {
-        return @ptrCast(&self);
+        return self;
     }
 
     pub fn constPtr(self: Variant) *const anyopaque {
@@ -209,7 +209,7 @@ pub const Variant = extern struct {
     pub fn call(self: *Variant, method: StringName, args: []const *const Variant) CallError!Variant {
         var ret: Variant = undefined;
         var err: CallResult = undefined;
-        raw.variantCall(@ptrCast(&self), @ptrCast(&method), @ptrCast(args.ptr), @intCast(args.len), @ptrCast(&ret), @ptrCast(&err));
+        raw.variantCall(self.ptr(), @ptrCast(&method), @ptrCast(args.ptr), @intCast(args.len), @ptrCast(&ret), @ptrCast(&err));
         try err.throw();
         return ret;
     }
@@ -383,7 +383,7 @@ pub const Variant = extern struct {
     /// Sets a key on this Variant to a value.
     pub fn set(self: *Variant, key: Variant, value: Variant) PropertyError!void {
         var valid: u8 = 0;
-        raw.variantSet(@ptrCast(&self), @ptrCast(&key), @ptrCast(&value), &valid);
+        raw.variantSet(self.ptr(), @ptrCast(&key), @ptrCast(&value), &valid);
         if (valid == 0) return error.InvalidKey;
     }
 
@@ -399,7 +399,7 @@ pub const Variant = extern struct {
     /// Sets a named property on this Variant to a value.
     pub fn setNamed(self: *Variant, key: StringName, value: Variant) PropertyError!void {
         var valid: u8 = 0;
-        raw.variantSetNamed(@ptrCast(&self), @ptrCast(&key), @ptrCast(&value), &valid);
+        raw.variantSetNamed(self.ptr(), @ptrCast(&key), @ptrCast(&value), &valid);
         if (valid == 0) return error.InvalidKey;
     }
 
@@ -415,7 +415,7 @@ pub const Variant = extern struct {
     /// Sets a keyed property on this Variant to a value.
     pub fn setKeyed(self: *Variant, key: Variant, value: Variant) PropertyError!void {
         var valid: u8 = 0;
-        raw.variantSetKeyed(@ptrCast(&self), @ptrCast(&key), @ptrCast(&value), &valid);
+        raw.variantSetKeyed(self.ptr(), @ptrCast(&key), @ptrCast(&value), &valid);
         if (valid == 0) return error.InvalidKey;
     }
 
@@ -434,7 +434,7 @@ pub const Variant = extern struct {
     pub fn setIndexed(self: *Variant, index: i64, value: Variant) PropertyError!void {
         var valid: u8 = 0;
         var oob: u8 = 0;
-        raw.variantSetIndexed(@ptrCast(&self), index, @ptrCast(&value), &valid, &oob);
+        raw.variantSetIndexed(self.ptr(), index, @ptrCast(&value), &valid, &oob);
         if (valid == 0) return error.InvalidOperation;
         if (oob != 0) return error.IndexOutOfBounds;
     }

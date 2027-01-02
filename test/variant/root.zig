@@ -69,6 +69,70 @@ test "clone" {
     try testing.expectEqual(@as(i64, 123), cloned_val);
 }
 
+test "call string methods with and without arguments" {
+    var str = String.fromLatin1("abc");
+    defer str.deinit();
+    var value = Variant.init(String, str);
+    defer value.deinit();
+
+    const length = try value.call(.fromComptimeLatin1("length"), &.{});
+    defer length.deinit();
+    try testing.expectEqual(@as(i64, 3), length.as(i64).?);
+
+    const index = Variant.init(i64, 1);
+    defer index.deinit();
+    const code = try value.call(.fromComptimeLatin1("unicode_at"), &.{&index});
+    defer code.deinit();
+    try testing.expectEqual(@as(i64, 'b'), code.as(i64).?);
+
+    try testing.expectError(error.InvalidMethod, value.call(.fromComptimeLatin1("missing"), &.{}));
+}
+
+test "callStatic returns a string" {
+    const code = Variant.init(i64, 'A');
+    defer code.deinit();
+    const result = try Variant.callStatic(.string, .fromComptimeLatin1("chr"), &.{&code});
+    defer result.deinit();
+    var str = result.as(String).?;
+    defer str.deinit();
+    var buf: [4]u8 = undefined;
+    try testing.expectEqualStrings("A", str.toUtf8Buf(&buf));
+
+    try testing.expectError(error.InvalidMethod, Variant.callStatic(.string, .fromComptimeLatin1("missing"), &.{}));
+}
+
+test "set and setKeyed update the dictionary" {
+    var dict = Dictionary.init();
+    defer dict.deinit();
+    var value = Variant.init(Dictionary, dict);
+    defer value.deinit();
+    const key = Variant.init(i64, 1);
+    defer key.deinit();
+    const entry = Variant.init(i64, 42);
+    defer entry.deinit();
+
+    try value.set(key, entry);
+    const first = try value.get(key);
+    defer first.deinit();
+    try testing.expect(first.eql(entry));
+
+    try value.setKeyed(key, .nil);
+    const second = try value.get(key);
+    defer second.deinit();
+    try testing.expectEqual(Variant.Tag.nil, second.tag);
+}
+
+test "setNamed and setIndexed update the vector in place" {
+    var value = Variant.init(Vector2i, .zero);
+    defer value.deinit();
+    const component = Variant.init(i64, 7);
+    defer component.deinit();
+
+    try value.setNamed(.fromComptimeLatin1("x"), component);
+    try value.setIndexed(1, component);
+    try testing.expectEqual(Vector2i{ .x = 7, .y = 7 }, value.as(Vector2i).?);
+}
+
 test "stringify" {
     const int = Variant.init(i64, 42);
     defer int.deinit();
@@ -261,5 +325,7 @@ const std = @import("std");
 const testing = std.testing;
 
 const gdzig = @import("gdzig");
+const Dictionary = gdzig.builtin.Dictionary;
 const String = gdzig.builtin.String;
 const Variant = gdzig.builtin.Variant;
+const Vector2i = gdzig.builtin.Vector2i;
